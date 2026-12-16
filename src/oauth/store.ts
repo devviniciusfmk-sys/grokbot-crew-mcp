@@ -30,7 +30,7 @@ export interface IssuedTokens {
 /** What a refresh token lookup found. "reused" means someone replayed an old one. */
 export type RefreshResult =
   | { ok: true; tokens: IssuedTokens; role: string }
-  | { ok: false; reason: "unknown" | "expired" | "reused" | "wrong_client" };
+  | { ok: false; reason: "unknown" | "expired" | "reused" | "wrong_client" | "role_removed" };
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS oauth_clients (
@@ -89,7 +89,9 @@ export class OAuthStore {
   ) {
     if (path !== ":memory:") mkdirSync(dirname(path), { recursive: true });
     this.db = new DatabaseSync(path);
-    this.db.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;");
+    this.db.exec(
+      "PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;",
+    );
     this.db.exec(SCHEMA);
   }
 
@@ -216,22 +218,35 @@ export class OAuthStore {
    * Swaps a refresh token for a new pair. Each refresh token works once.
    * If an old one comes back, someone copied it, so that client and role lose every token.
    */
-  refresh(clientId: string, token: string): RefreshResult {
+  refresh(
+    clientId: string,
+    token: string,
+    roleStillValid: (role: string) => boolean = () => true,
+  ): RefreshResult {
     const row = this.findToken(token);
     if (row?.kind !== "refresh") return { ok: false, reason: "unknown" };
     if (row.client_id !== clientId) return { ok: false, reason: "wrong_client" };
-    if (row.used) {
+    const revokeFamily = () =>
       this.db
         .prepare("DELETE FROM oauth_tokens WHERE client_id = ? AND role = ?")
         .run(clientId, row.role);
+    if (row.used) {
+      revokeFamily();
       return { ok: false, reason: "reused" };
     }
     if (row.expires_at <= this.nowSeconds()) return { ok: false, reason: "expired" };
+    if (!roleStillValid(row.role)) {
+      revokeFamily();
+      return { ok: false, reason: "role_removed" };
+    }
     const marked = this.db
       .prepare("UPDATE oauth_tokens SET used = 1 WHERE hash = ? AND used = 0")
       .run(row.hash);
-    // Two refreshes with the same token at once: only the first one wins.
-    if (marked.changes === 0) return { ok: false, reason: "reused" };
+    // Two refreshes with the same token at once: treat the second as a replay.
+    if (marked.changes === 0) {
+      revokeFamily();
+      return { ok: false, reason: "reused" };
+    }
     return { ok: true, tokens: this.issueTokens(clientId, row.role), role: row.role };
   }
 
