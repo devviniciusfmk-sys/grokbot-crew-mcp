@@ -68,16 +68,27 @@ test("opens a 0.1.0 database and adds the delivery column", () => {
     created_at TEXT NOT NULL, updated_at TEXT NOT NULL, dispatched_at TEXT, dispatch_error TEXT, result TEXT)`);
   old.exec(`INSERT INTO tasks VALUES
     ('t_sent', 'vagas', 'a', 'b', NULL, 'dispatched', 'k-sent', 'x', 'x', '2026-12-16T10:00:00Z', NULL, NULL),
-    ('t_wait', 'vagas', 'a', 'b', NULL, 'queued', 'k-wait', 'x', 'x', NULL, NULL, NULL)`);
+    ('t_wait', 'vagas', 'a', 'b', NULL, 'queued', 'k-wait', 'x', 'x', NULL, NULL, NULL),
+    ('t_nodate', 'vagas', 'a', 'b', NULL, 'dispatched', 'k-nodate', 'x', 'x', NULL, NULL, NULL)`);
   old.close();
   const upgraded = new TaskStore(path);
   expect(upgraded.get("t_sent")?.delivery).toBe("sent");
   expect(upgraded.reserveDispatch("t_sent", {})).toEqual({ reason: "already_sent" });
+  expect(upgraded.get("t_nodate")?.delivery).toBe("sent");
+  expect(upgraded.reserveDispatch("t_nodate", {})).toEqual({ reason: "already_sent" });
   expect(upgraded.get("t_wait")?.delivery).toBeNull();
   expect(upgraded.reserveDispatch("t_wait", {})).toBeUndefined();
   expect(upgraded.create(input).task.delivery).toBeNull();
   upgraded.close();
   rmSync(dir, { recursive: true, force: true });
+});
+
+test("a dispatched task with no delivery value is never reserved again", () => {
+  store = new TaskStore(":memory:");
+  const { task } = store.create(input);
+  store.setStatus(task.id, "dispatched");
+  expect(store.get(task.id)?.delivery).toBeNull();
+  expect(store.reserveDispatch(task.id, {})).toEqual({ reason: "already_sent" });
 });
 
 test("list filters by bot and status and caps the limit", () => {
