@@ -125,6 +125,13 @@ const dispatchFields = {
     .describe("Mission id, like M-016-vagas-semana."),
 };
 
+/** Our own messages go back as they are. Anything else may carry outside text: name only, in the log. */
+function failureText(reason: unknown): string {
+  if (reason instanceof ToolError) return reason.message;
+  process.stderr.write(`tool error: ${reason instanceof Error ? reason.name : "unknown"}\n`);
+  return "Something went wrong on the server. Check its logs.";
+}
+
 function describeResult(result: Awaited<ReturnType<typeof dispatchToBot>>) {
   const task = summary(result.task);
   if (result.kind === "already_dispatched") {
@@ -211,10 +218,7 @@ export function registerAdminWriteTools(server: ToolRegistrar, ctx: ToolContext)
           bot: targets[index]?.name,
           ...(result.status === "fulfilled"
             ? describeResult(result.value)
-            : {
-                error:
-                  result.reason instanceof Error ? result.reason.message : String(result.reason),
-              }),
+            : { error: failureText(result.reason) }),
         })),
       });
     }),
@@ -237,14 +241,14 @@ export function registerAdminWriteTools(server: ToolRegistrar, ctx: ToolContext)
     },
     safely(({ id, reason }) => {
       const task = findTask(ctx, id);
-      if (task.status === "cancelled") return ok({ task });
+      if (task.status === "cancelled") return ok({ task: summary(task) });
       if (!OPEN_STATUSES.includes(task.status)) {
         throw new ToolError(`Task ${id} is already ${task.status}.`);
       }
       if (reason) store.addNote(id, "orchestrator", reason);
       const updated = store.setStatus(id, "cancelled");
       audit(ctx.audit, "task.cancelled", { task: id, bot: task.bot });
-      return ok({ task: updated });
+      return ok({ task: summary(updated) });
     }),
   );
 }

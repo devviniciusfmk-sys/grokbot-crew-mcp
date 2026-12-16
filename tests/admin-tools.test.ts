@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { PROFILES } from "../src/config.js";
 import {
   ADMIN,
@@ -90,6 +90,9 @@ describe("dispatch_task", () => {
     );
     expect(again.alreadyDispatched).toBe(true);
     expect(again.task.id).toBe(first.task.id);
+    expect(Object.keys(again.task).sort()).toEqual(
+      ["bot", "delivery", "dispatchedAt", "id", "status"].sort(),
+    );
     expect(board.webhook.calls).toHaveLength(1);
   });
 
@@ -171,6 +174,11 @@ describe("cancel and wait", () => {
       }),
     );
     expect(cancelled.task.status).toBe("cancelled");
+    expect(Object.keys(cancelled.task).sort()).toEqual(
+      ["bot", "delivery", "dispatchedAt", "id", "status"].sort(),
+    );
+    const twice = jsonOf(await admin.callTool({ name: "cancel_task", arguments: { id: task.id } }));
+    expect(Object.keys(twice.task)).not.toContain("instructions");
 
     const bot = await board.connect(VAGAS);
     const late = await bot.callTool({
@@ -321,5 +329,33 @@ describe("dispatch_many", () => {
     );
     expect(data.results[0].error).toMatch(/off in the config/);
     expect(data.results[1].task.status).toBe("dispatched");
+  });
+
+  test("an unexpected error shows a plain message, never the outside text", async () => {
+    board = await startBoard();
+    board.store.reserveDispatch = () => {
+      throw new Error("MARKER-outside-text-42");
+    };
+    const written: string[] = [];
+    const spy = vi.spyOn(process.stderr, "write").mockImplementation((chunk) => {
+      written.push(String(chunk));
+      return true;
+    });
+    try {
+      const admin = await board.connect(ADMIN);
+      const raw = await admin.callTool({
+        name: "dispatch_many",
+        arguments: { bots: ["vagas"], title: job.title, instructions: "x" },
+      });
+      expect(textOf(raw)).not.toContain("MARKER");
+      expect(jsonOf(raw).results[0].error).toBe(
+        "Something went wrong on the server. Check its logs.",
+      );
+    } finally {
+      spy.mockRestore();
+    }
+    expect(written.join("")).toContain("tool error: Error");
+    expect(written.join("")).not.toContain("MARKER");
+    expect(board.auditLines.join("")).not.toContain("MARKER");
   });
 });
