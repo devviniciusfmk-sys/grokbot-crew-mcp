@@ -32,6 +32,9 @@ test("counts attempts since midnight UTC only", () => {
   expect(store.dispatchesToday("qa")).toBe(0);
   now = new Date("2026-12-17T00:01:00Z");
   expect(store.dispatchesToday()).toBe(0);
+  // The webhook answered after midnight: the attempt still belongs to yesterday.
+  store.finishDispatch(store.list()[0]?.id as string, "sent", null);
+  expect(store.dispatchesToday()).toBe(0);
 });
 
 test("a reservation blocks a second one for the same task", () => {
@@ -63,8 +66,15 @@ test("opens a 0.1.0 database and adds the delivery column", () => {
   old.exec(`CREATE TABLE tasks (id TEXT PRIMARY KEY, bot TEXT NOT NULL, title TEXT NOT NULL,
     instructions TEXT NOT NULL, mission TEXT, status TEXT NOT NULL, client_key TEXT NOT NULL UNIQUE,
     created_at TEXT NOT NULL, updated_at TEXT NOT NULL, dispatched_at TEXT, dispatch_error TEXT, result TEXT)`);
+  old.exec(`INSERT INTO tasks VALUES
+    ('t_sent', 'vagas', 'a', 'b', NULL, 'dispatched', 'k-sent', 'x', 'x', '2026-12-16T10:00:00Z', NULL, NULL),
+    ('t_wait', 'vagas', 'a', 'b', NULL, 'queued', 'k-wait', 'x', 'x', NULL, NULL, NULL)`);
   old.close();
   const upgraded = new TaskStore(path);
+  expect(upgraded.get("t_sent")?.delivery).toBe("sent");
+  expect(upgraded.reserveDispatch("t_sent", {})).toEqual({ reason: "already_sent" });
+  expect(upgraded.get("t_wait")?.delivery).toBeNull();
+  expect(upgraded.reserveDispatch("t_wait", {})).toBeUndefined();
   expect(upgraded.create(input).task.delivery).toBeNull();
   upgraded.close();
   rmSync(dir, { recursive: true, force: true });
