@@ -1,0 +1,102 @@
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { Readable } from "node:stream";
+import type { ReadableStream as NodeReadableStream } from "node:stream/web";
+import { createMcpHandler } from "@modelcontextprotocol/server";
+import { bearerToken, identify, type Principal } from "./auth.js";
+import { buildServer } from "./server.js";
+import type { ToolContext } from "./tools/context.js";
+import { SERVER_VERSION } from "./version.js";
+
+const MAX_BODY_BYTES = 1024 * 1024;
+
+function principalFromClientId(clientId: string | undefined): Principal | undefined {
+  if (clientId === "admin") return { kind: "admin" };
+  if (clientId?.startsWith("bot:")) return { kind: "bot", bot: clientId.slice(4) };
+  return undefined;
+}
+
+function toWebRequest(req: IncomingMessage, base: string): Request {
+  const headers = new Headers();
+  for (const [name, value] of Object.entries(req.headers)) {
+    if (Array.isArray(value)) for (const item of value) headers.append(name, item);
+    else if (value !== undefined) headers.set(name, value);
+  }
+  const hasBody = req.method !== "GET" && req.method !== "HEAD";
+  return new Request(new URL(req.url ?? "/", base), {
+    method: req.method ?? "GET",
+    headers,
+    body: hasBody ? (Readable.toWeb(req) as ReadableStream) : null,
+    duplex: "half",
+  } as RequestInit);
+}
+
+async function sendWebResponse(res: ServerResponse, response: Response) {
+  res.statusCode = response.status;
+  for (const [name, value] of response.headers) res.setHeader(name, value);
+  if (!response.body) {
+    res.end();
+    return;
+  }
+  Readable.fromWeb(response.body as unknown as NodeReadableStream).pipe(res);
+}
+
+function json(
+  res: ServerResponse,
+  status: number,
+  body: unknown,
+  headers: Record<string, string> = {},
+) {
+  res.writeHead(status, { "Content-Type": "application/json", ...headers });
+  res.end(JSON.stringify(body));
+}
+
+/** HTTP front door: /healthz, and /mcp for both the orchestrator and the bots. */
+export function createHttpServer(ctx: ToolContext): Server {
+  const mcp = createMcpHandler(
+    ({ authInfo }) => {
+      const principal = principalFromClientId(authInfo?.clientId);
+      if (!principal) throw new Error("request reached MCP without a principal");
+      return buildServer(principal, ctx);
+    },
+    {
+      maxRequestBodySize: MAX_BODY_BYTES,
+      onerror: (error) => process.stderr.write(`mcp: ${error.message}\n`),
+    },
+  );
+
+  return createServer(async (req, res) => {
+    const path = new URL(req.url ?? "/", "http://x").pathname;
+    if (path === "/healthz" && req.method === "GET") {
+      json(res, 200, { ok: true, version: SERVER_VERSION });
+      return;
+    }
+    if (path !== "/mcp") {
+      json(res, 404, { error: "not found" });
+      return;
+    }
+    const principal = identify(ctx.config, bearerToken(req.headers.authorization));
+    if (!principal) {
+      json(
+        res,
+        401,
+        { error: "missing or wrong bearer token" },
+        { "WWW-Authenticate": 'Bearer realm="grokbot-crew"' },
+      );
+      return;
+    }
+    const clientId = principal.kind === "admin" ? "admin" : `bot:${principal.bot}`;
+    try {
+      const response = await mcp.fetch(
+        toWebRequest(req, `http://${req.headers.host ?? "localhost"}`),
+        {
+          authInfo: { token: "-", clientId, scopes: [] },
+        },
+      );
+      await sendWebResponse(res, response);
+    } catch (error) {
+      process.stderr.write(`http: ${error instanceof Error ? error.message : String(error)}\n`);
+      if (!res.headersSent) json(res, 500, { error: "internal error" });
+      else res.end();
+    }
+  });
+}
