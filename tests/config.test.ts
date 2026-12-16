@@ -150,3 +150,9 @@ describe("config file", () => {
     }
   });
 });
+
+test("refuses a bad port instead of guessing", () => {
+  for (const bad of ["0", "70000", "abc"]) {
+    expect(() => loadConfig({ ...base, GROKBOT_CREW_PORT: bad })).toThrow(/GROKBOT_CREW_PORT/);
+  }
+});

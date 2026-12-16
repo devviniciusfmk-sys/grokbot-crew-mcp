@@ -62,10 +62,13 @@ function flag(value: string | undefined): boolean {
   return value !== undefined && TRUE_VALUES.has(value.trim().toLowerCase());
 }
 
-function positiveInt(value: string | undefined, fallback: number): number {
-  if (!value) return fallback;
+function port(value: string | undefined): number {
+  if (!value?.trim()) return 8787;
   const parsed = Number(value);
-  return Number.isInteger(parsed) && parsed > 0 ? parsed : fallback;
+  if (!Number.isInteger(parsed) || parsed < 1 || parsed > 65535) {
+    throw new ConfigError("GROKBOT_CREW_PORT must be a port number between 1 and 65535.");
+  }
+  return parsed;
 }
 
 const limitSchema = z.union([z.number().int().positive(), z.literal("unlimited")]);
@@ -222,7 +225,7 @@ export function loadConfig(
 
   return {
     host: env.GROKBOT_CREW_HOST?.trim() || "127.0.0.1",
-    port: positiveInt(env.GROKBOT_CREW_PORT, 8787),
+    port: port(env.GROKBOT_CREW_PORT),
     dbPath: env.GROKBOT_CREW_DB?.trim() || "data/crew.db",
     adminToken,
     bots,
