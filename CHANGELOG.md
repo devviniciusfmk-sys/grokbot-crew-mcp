@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.3.0 - 2026-12-16
+## Unreleased (0.3.0)
 
 - Optional OAuth 2.1 sign-in, so Grok Bot can connect without a pasted token: resource and
   authorization server metadata, dynamic client registration, an approval page with role choice
@@ -9,7 +9,7 @@
 - `oauth-cli.js list` and `revoke` to see and end sign-ins.
 - Static bearer tokens still work.
 
-## 0.2.0 - 2026-12-16
+## 0.2.0 (not tagged yet)
 
 - Config file `grokbot-crew.config.json`: profiles `readonly`, `standard`, `full`; daily limit as a
   number or `"unlimited"`; per-tool and per-bot switches; per-bot limits. Env overrides.

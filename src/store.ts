@@ -138,13 +138,17 @@ export class TaskStore {
     this.migrate();
   }
 
-  /** 0.1.0 databases have no delivery column. */
+  /**
+   * 0.1.0 databases have no delivery column. A task 0.1.0 already sent has dispatched_at,
+   * so it becomes "sent" and can never go out a second time.
+   */
   private migrate() {
     const columns = this.db.prepare("PRAGMA table_info(tasks)").all() as unknown as {
       name: string;
     }[];
     if (!columns.some((column) => column.name === "delivery")) {
-      this.db.exec("ALTER TABLE tasks ADD COLUMN delivery TEXT");
+      this.db.exec(`ALTER TABLE tasks ADD COLUMN delivery TEXT;
+        UPDATE tasks SET delivery = 'sent' WHERE dispatched_at IS NOT NULL OR status = 'dispatched';`);
     }
   }
 
@@ -272,8 +276,7 @@ export class TaskStore {
   ): ReserveBlock | undefined {
     const task = this.get(taskId) as Task;
     if (!OPEN_STATUSES.includes(task.status)) return { reason: "closed", status: task.status };
-    if (task.status === "in_progress" || task.delivery === "sent")
-      return { reason: "already_sent" };
+    if (task.status !== "queued" || task.delivery === "sent") return { reason: "already_sent" };
     if (task.delivery === "sending") return { reason: "in_flight" };
     if (task.delivery === "uncertain" && !options.confirmResend) return { reason: "uncertain" };
     if (limits.global !== undefined && this.dispatchesToday() >= limits.global) {
