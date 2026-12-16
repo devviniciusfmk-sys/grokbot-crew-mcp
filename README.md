@@ -221,7 +221,7 @@ src/
   oauth/              optional sign-in: server.ts, store.ts, page.ts
   oauth-cli.ts        list and revoke sign-ins
   auth.ts audit.ts results.ts
-tests/                122 tests, real HTTP + fake webhook
+tests/                121 tests, real HTTP + fake webhook
 scripts/demo.ts       the local demo
 docs/                 ARCHITECTURE, CONFIGURATION, DECISIONS, SETUP, screenshots
 examples/             controlled and unrestricted config files
@@ -233,7 +233,7 @@ examples/             controlled and unrestricted config files
 npm test
 ```
 
-122 tests. They start the real HTTP server on a random port, connect real MCP clients with
+121 tests. They start the real HTTP server on a random port, connect real MCP clients with
 the admin and bot tokens, and point the webhook at a fake routine endpoint that records
 each call. They cover the profiles and config file, the same key sent twice at the same
 time, two tasks racing for the last slot of the day, a failing, slow or redirecting webhook,
