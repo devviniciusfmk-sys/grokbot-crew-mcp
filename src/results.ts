@@ -24,9 +24,8 @@ export function safely<A>(handler: (args: A) => Promise<ToolResult> | ToolResult
       return await handler(args);
     } catch (error) {
       if (error instanceof ToolError) return fail(error.message);
-      process.stderr.write(
-        `tool error: ${error instanceof Error ? error.message : String(error)}\n`,
-      );
+      // Name only: a message can carry text from outside (a bot, a webhook).
+      process.stderr.write(`tool error: ${error instanceof Error ? error.name : "unknown"}\n`);
       return fail("Something went wrong on the server. Check its logs.");
     }
   };

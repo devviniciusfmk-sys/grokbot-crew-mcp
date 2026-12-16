@@ -60,7 +60,7 @@ export function createHttpServer(ctx: ToolContext): Server {
     },
     {
       maxRequestBodySize: MAX_BODY_BYTES,
-      onerror: (error) => process.stderr.write(`mcp: ${error.message}\n`),
+      onerror: (error) => process.stderr.write(`mcp: ${error.name}\n`),
     },
   );
 
@@ -94,7 +94,7 @@ export function createHttpServer(ctx: ToolContext): Server {
       );
       await sendWebResponse(res, response);
     } catch (error) {
-      process.stderr.write(`http: ${error instanceof Error ? error.message : String(error)}\n`);
+      process.stderr.write(`http: ${error instanceof Error ? error.name : "unknown"}\n`);
       if (!res.headersSent) json(res, 500, { error: "internal error" });
       else res.end();
     }
