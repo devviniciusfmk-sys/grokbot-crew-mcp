@@ -28,6 +28,10 @@ flowchart LR
 | `src/store.ts`             | `node:sqlite` tables `tasks` and `notes`                            |
 | `src/webhook.ts`           | POST to a routine webhook, short errors without the key             |
 | `src/audit.ts`             | One JSON line per change on stderr                                  |
+| `src/oauth/server.ts`      | Optional OAuth 2.1: metadata, `/register`, `/authorize`, `/token`   |
+| `src/oauth/store.ts`       | OAuth clients and token hashes, refresh rotation                    |
+| `src/oauth/page.ts`        | The approval page (plain HTML, no scripts)                          |
+| `src/oauth-cli.ts`         | `list` and `revoke` for the owner                                   |
 
 ## Task life
 
@@ -72,3 +76,31 @@ If the bot is very fast and finishes before step 5 ends, the store keeps `done`
 The bots run in xAI's cloud and the orchestrator runs on my machine, so they can't share
 a local file. One HTTP server with one database, reachable by both, keeps it simple.
 Roles come from the token, not from different ports.
+
+## OAuth sign-in
+
+Optional. With it on, a client without a token gets a `401` that points to
+`/.well-known/oauth-protected-resource/mcp` (RFC 9728). From there it finds the
+authorization server metadata (RFC 8414) and runs the authorization code flow with PKCE:
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant G as Grok Bot
+    participant B as grokbot-crew-mcp
+    participant V as Owner (browser)
+
+    G->>B: /authorize (client id, PKCE challenge, redirect)
+    B->>V: approval page: role + owner password
+    V->>B: approve as "bot vagas"
+    B->>G: redirect with a one-time code (60 s)
+    G->>B: /token (code + PKCE verifier)
+    B-->>G: access token (1 h) + refresh token (30 days)
+    G->>B: /mcp with the access token, only the bot tools
+```
+
+The token maps to a role, `admin` or `bot:<name>`, chosen on the approval page. From there it
+is the same as a static token: the same tools, the same rule that a bot only sees its own tasks.
+The database keeps SHA-256 hashes only. Refresh tokens work once; if an old one comes back,
+that client and role lose every token. Pending approvals and codes live in memory, so a restart
+only means signing in again.

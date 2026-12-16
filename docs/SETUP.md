@@ -27,10 +27,39 @@ Check: `curl https://crew.example.com/healthz` answers `{"ok":true,...}`.
 
 ## 2. Give each bot the MCP server
 
-In Grok Bot, add a custom MCP connector:
+In Grok Bot, add a custom MCP connector with the URL `https://crew.example.com/mcp`.
+There are two ways to sign in.
 
-- URL: `https://crew.example.com/mcp` (Streamable HTTP)
-- Header: `Authorization: Bearer <that bot's token>`
+### Option A: OAuth (no token to copy)
+
+Add to `.env` and restart:
+
+```
+GROKBOT_CREW_PUBLIC_URL=https://crew.example.com
+GROKBOT_CREW_OWNER_PASSWORD=<16+ characters, only you know it>
+```
+
+When I added the URL, Grok Bot showed a form called "OAuth credentials required". Fill it in like this:
+
+| Field                  | Value                                |
+| ---------------------- | ------------------------------------ |
+| Client ID              | `grokbot-crew`                       |
+| Client secret          | empty                                |
+| Authorization endpoint | `https://crew.example.com/authorize` |
+| Token endpoint         | `https://crew.example.com/token`     |
+| Scopes                 | empty                                |
+| Token auth method      | none (PKCE only)                     |
+
+Then "Save & connect" opens this page. Pick the bot, type the owner password and approve:
+
+![approval page](screenshots/oauth-approval.png)
+
+The bot gets a token that lasts one hour and refreshes by itself. I never see or copy it.
+Clients that do automatic discovery and registration (the official MCP SDK does) only need the URL.
+
+### Option B: a fixed token in a header
+
+If your client lets you set headers: `Authorization: Bearer <that bot's token>`.
 
 ## 3. Make a routine with a webhook trigger
 
