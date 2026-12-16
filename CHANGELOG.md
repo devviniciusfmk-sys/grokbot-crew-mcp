@@ -1,12 +1,24 @@
 # Changelog
 
-## Unreleased
+## 0.2.0 - 2026-12-16
 
 - Config file `grokbot-crew.config.json`: profiles `readonly`, `standard`, `full`; daily limit as a
   number or `"unlimited"`; per-tool and per-bot switches; per-bot limits. Env overrides.
 - New tool `dispatch_many`: same task to several bots in parallel.
 - `examples/controlled.config.json` and `examples/unrestricted.config.json`.
 - `GROKBOT_CREW_ALLOW_DISPATCH` still works and means profile `standard`.
+
+Fixes from the M-016 review (Grok QA, Codex, Grok human-style review):
+
+- The daily limit could be passed by parallel calls (limit 2 gave 3 webhook calls), and the same
+  `clientKey` in parallel could send twice. Attempts are now booked in one transaction first.
+- A timeout is now "uncertain": no automatic resend, `confirmResend: true` to send anyway.
+- A cancelled or finished task is never sent again.
+- The webhook body no longer carries the instructions, and redirects are refused.
+- `dispatch_task` answers with a short summary instead of the whole task.
+- Logs keep error names only, never error text from outside.
+- A bad `GROKBOT_CREW_DAILY_LIMIT` or `GROKBOT_CREW_PORT` stops startup instead of falling back.
+- Old 0.1.0 databases get the new column on start.
 
 ## 0.1.0 - 2026-12-16
 
