@@ -1,0 +1,185 @@
+# grokbot-crew-mcp
+
+[![ci](https://github.com/devviniciusfmk-sys/grokbot-crew-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/devviniciusfmk-sys/grokbot-crew-mcp/actions/workflows/ci.yml)
+![license](https://img.shields.io/badge/license-MIT-blue)
+![node](https://img.shields.io/badge/node-%3E%3D22.13-339933)
+
+A small MCP server that works as a **task board for Grok Bot agents**. My orchestrator
+(Claude Code, or any MCP client) hands out work, the bots pick it up, report progress
+and send results back, all through MCP. It starts **read-only**: sending work to a bot
+needs an explicit switch and has a daily limit.
+
+![demo](docs/screenshots/demo.png)
+
+## The problem
+
+I use a few Grok Bots (xAI's always-on agents) for things like finding job posts. I also
+run other agents, and I wanted one orchestrator to give the bots work and collect what
+they did, instead of me copying text between chats.
+
+The catch: Grok Bot has **no public API** to message a bot from outside. What it does have,
+officially, is two doors:
+
+1. A **routine webhook**: an HTTPS POST with a bearer key starts one of the bot's routines.
+   It answers `200` when the run was accepted, not when it is finished.
+2. **Custom MCP servers**: a bot can call tools on an MCP server you host (Streamable HTTP,
+   bearer token in a custom header).
+
+So this server joins the two. The orchestrator calls `dispatch_task`, which saves the task
+and fires the routine webhook. The bot then talks back to the same server through MCP:
+`my_tasks`, `report_progress`, `complete_task`. The orchestrator reads the result with
+`get_task` or waits for it with `wait_for_task`.
+
+Everything runs on the plan I already pay for. The server never calls a paid API.
+
+**Other options, to be fair:** there are community MCP servers that drive Grok Bot through
+private endpoints of the desktop app. They can do more (create bots, read transcripts), but
+they depend on undocumented APIs. I wanted to stay on the documented routes.
+
+## Stack
+
+TypeScript 7, Node 22.13+ (it uses the built-in `node:sqlite`), the official MCP SDK v2
+(`@modelcontextprotocol/server`, Streamable HTTP), Zod 4, Vitest 5 and Biome.
+Two runtime dependencies: the MCP SDK and Zod.
+
+## Architecture
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant O as Orchestrator<br/>(Claude Code)
+    participant B as grokbot-crew-mcp<br/>(my server)
+    participant DB as SQLite
+    participant G as Grok Bot
+
+    O->>B: dispatch_task (admin token)
+    B->>DB: save task (queued)
+    B->>G: POST routine webhook (Bearer key)
+    G-->>B: 200 = run accepted
+    B->>DB: status dispatched
+    G->>B: my_tasks / report_progress (bot token)
+    B->>DB: note + in_progress
+    G->>B: complete_task(result)
+    B->>DB: done + result
+    O->>B: wait_for_task / get_task
+    B-->>O: result (marked as data from a bot)
+```
+
+One HTTP endpoint, `/mcp`. The bearer token says who is calling, and the server builds a
+fresh MCP server for each request with **only the tools that caller may use**: the admin
+gets orchestrator tools, a bot gets bot tools for its own tasks. More in
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
+## What it can do
+
+**Orchestrator, always on (read-only)**
+
+| Tool            | What it does                                                     |
+| --------------- | ---------------------------------------------------------------- |
+| `list_bots`     | Bots on the board, whether each has a webhook, tasks by status   |
+| `list_tasks`    | Tasks, newest first, filtered by bot and status                  |
+| `get_task`      | One task with its progress notes and result                      |
+| `wait_for_task` | Waits until a task is done, failed or cancelled (or the timeout) |
+
+**Orchestrator, only with `GROKBOT_CREW_ALLOW_DISPATCH=1`**
+
+| Tool            | What it does                                                                   |
+| --------------- | ------------------------------------------------------------------------------ |
+| `dispatch_task` | Saves a task and starts the bot's routine. Same `clientKey` never runs twice   |
+| `cancel_task`   | Closes an open task. The bot is told on its next call (Grok's run keeps going) |
+
+**Bot side (each bot only sees its own tasks)**
+
+| Tool              | What it does                                  |
+| ----------------- | --------------------------------------------- |
+| `my_tasks`        | Open tasks, oldest first                      |
+| `get_task`        | One of its tasks with the full instructions   |
+| `report_progress` | Adds a note and marks the task in progress    |
+| `complete_task`   | Finishes with `done` or `failed` and a result |
+
+A bot without a webhook still works: it calls `my_tasks` on a schedule routine and pulls.
+
+## Run it
+
+You need Node 22.13 or newer.
+
+```bash
+git clone https://github.com/devviniciusfmk-sys/grokbot-crew-mcp.git
+cd grokbot-crew-mcp
+npm install
+npm run demo      # whole loop on your machine, with a simulated bot. No Grok account needed.
+```
+
+To run the real server:
+
+```bash
+cp .env.example .env          # fill the tokens: openssl rand -hex 32
+npm run build
+node --env-file=.env dist/index.js
+# grokbot-crew-mcp 0.1.0 on http://127.0.0.1:8787/mcp (2 bots, dispatch off)
+```
+
+It listens on `127.0.0.1` by default. Grok Bot runs in xAI's cloud, so to reach it you put
+the server behind HTTPS (I use Caddy on a VPS). Step by step, including how to connect
+Claude Code and the bots: [docs/SETUP.md](docs/SETUP.md).
+
+Connect Claude Code to it:
+
+```bash
+claude mcp add --transport http grokbot-crew https://crew.example.com/mcp \
+  --header "Authorization: Bearer $GROKBOT_CREW_ADMIN_TOKEN"
+```
+
+## Tests
+
+```bash
+npm test
+```
+
+39 tests. They start the real HTTP server on a random port, connect real MCP clients with
+the admin and bot tokens, and point the webhook at a fake routine endpoint that records
+each call. They cover the read-only mode, retries with the same key, a failing webhook,
+the daily limit, bots that try to touch another bot's task, the 401s, an old (2025-era)
+MCP client, and that the audit log never holds instructions, results or keys.
+
+![tests](docs/screenshots/tests.png)
+
+**Not tested yet:** a real Grok Bot calling this server. The webhook and MCP formats come
+from xAI's docs. That check is the first item of the roadmap.
+
+## Security
+
+- Read-only until `GROKBOT_CREW_ALLOW_DISPATCH=1`, and a daily cap on routine runs
+  (`GROKBOT_CREW_DAILY_LIMIT`, 20 by default), so a looping model can't burn the plan.
+- One token per bot and one for the admin, 24+ characters, all different. Compared in
+  constant time.
+- A bot can't see or change another bot's task. It gets the same "not found" either way.
+- Webhook URLs must be `https` (plain `http` only on localhost).
+- What a bot writes goes back to the orchestrator marked as data, never as instructions.
+- The audit log on stderr says what happened to which task, never the text or any key.
+
+More in [SECURITY.md](SECURITY.md).
+
+## How I built it
+
+I had just built [openbot-scripts-mcp](https://github.com/devviniciusfmk-sys/openbot-scripts-mcp)
+and wanted the same thing for my Grok Bots. First I read xAI's docs to see what is really
+possible from outside, and found that there is no API to message a bot, only routine
+webhooks in and MCP out. That changed the design from "a client for Grok" into "a board
+both sides talk to". My decisions and their costs are in
+[docs/DECISIONS.md](docs/DECISIONS.md).
+
+I work with AI coding agents. Claude Code wrote most of the code from my design and rules
+in [AGENTS.md](AGENTS.md). A model from another company reviews it before I merge, and I
+check every change myself.
+
+## Roadmap
+
+- Run it with a real Grok Bot on my VPS and add the result to this README.
+- `docker compose` file with Caddy for the HTTPS part.
+- Rate limit for failed token attempts.
+- MCP elicitation: ask the user to confirm inside the client before `dispatch_task`.
+
+## License
+
+MIT
