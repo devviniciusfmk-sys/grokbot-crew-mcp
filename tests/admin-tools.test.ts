@@ -1,0 +1,221 @@
+import { afterEach, describe, expect, test } from "vitest";
+import {
+  ADMIN,
+  type Board,
+  isError,
+  jsonOf,
+  startBoard,
+  textOf,
+  VAGAS,
+  WEBHOOK_KEY,
+} from "./support/board.js";
+
+let board: Board;
+afterEach(async () => board?.close());
+
+const job = {
+  bot: "vagas",
+  title: "Find junior roles",
+  instructions: "Look for remote junior roles open to Brazil.",
+};
+
+describe("read-only mode", () => {
+  test("hides dispatch and cancel when the flag is off", async () => {
+    board = await startBoard({ allowDispatch: false });
+    const admin = await board.connect(ADMIN);
+    const names = (await admin.listTools()).tools.map((t) => t.name).sort();
+    expect(names).toEqual(["get_task", "list_bots", "list_tasks", "wait_for_task"]);
+  });
+
+  test("read tools say they are read-only", async () => {
+    board = await startBoard({ allowDispatch: false });
+    const admin = await board.connect(ADMIN);
+    for (const tool of (await admin.listTools()).tools) {
+      expect(tool.annotations?.readOnlyHint, tool.name).toBe(true);
+    }
+  });
+
+  test("list_bots shows webhook and counts", async () => {
+    board = await startBoard();
+    const admin = await board.connect(ADMIN);
+    const data = jsonOf(await admin.callTool({ name: "list_bots", arguments: {} }));
+    expect(data.bots).toEqual([
+      { name: "vagas", hasWebhook: true, tasks: expect.objectContaining({ queued: 0, done: 0 }) },
+      { name: "qa", hasWebhook: false, tasks: expect.objectContaining({ queued: 0 }) },
+    ]);
+    expect(data.dailyLimit).toBe(20);
+  });
+});
+
+describe("dispatch_task", () => {
+  test("creates the task and calls the routine webhook with its key", async () => {
+    board = await startBoard();
+    const admin = await board.connect(ADMIN);
+    const data = jsonOf(
+      await admin.callTool({
+        name: "dispatch_task",
+        arguments: { ...job, mission: "M-016-vagas" },
+      }),
+    );
+    expect(data.task.status).toBe("dispatched");
+    expect(board.webhook.calls).toHaveLength(1);
+    const call = board.webhook.calls[0];
+    expect(call?.authorization).toBe(`Bearer ${WEBHOOK_KEY}`);
+    expect(call?.body).toMatchObject({
+      task_id: data.task.id,
+      title: job.title,
+      mission: "M-016-vagas",
+    });
+  });
+
+  test("the same clientKey never creates a second task or a second run", async () => {
+    board = await startBoard();
+    const admin = await board.connect(ADMIN);
+    const first = jsonOf(
+      await admin.callTool({ name: "dispatch_task", arguments: { ...job, clientKey: "k1" } }),
+    );
+    const again = jsonOf(
+      await admin.callTool({ name: "dispatch_task", arguments: { ...job, clientKey: "k1" } }),
+    );
+    expect(again.alreadyDispatched).toBe(true);
+    expect(again.task.id).toBe(first.task.id);
+    expect(board.webhook.calls).toHaveLength(1);
+  });
+
+  test("a failed webhook keeps the task queued and a retry with the key works", async () => {
+    board = await startBoard();
+    const admin = await board.connect(ADMIN);
+    board.webhook.state.status = 503;
+    const failed = await admin.callTool({
+      name: "dispatch_task",
+      arguments: { ...job, clientKey: "k2" },
+    });
+    expect(isError(failed)).toBe(true);
+    expect(textOf(failed)).toMatch(/HTTP 503.*stays queued.*k2/s);
+    const [task] = board.store.list();
+    expect(task?.status).toBe("queued");
+
+    board.webhook.state.status = 200;
+    const retry = jsonOf(
+      await admin.callTool({ name: "dispatch_task", arguments: { ...job, clientKey: "k2" } }),
+    );
+    expect(retry.task.id).toBe(task?.id);
+    expect(retry.task.status).toBe("dispatched");
+    expect(board.store.list()).toHaveLength(1);
+  });
+
+  test("stops at the daily limit to protect the plan", async () => {
+    board = await startBoard({ dailyDispatchLimit: 1 });
+    const admin = await board.connect(ADMIN);
+    await admin.callTool({ name: "dispatch_task", arguments: job });
+    const blocked = await admin.callTool({ name: "dispatch_task", arguments: job });
+    expect(isError(blocked)).toBe(true);
+    expect(textOf(blocked)).toMatch(/Daily limit of 1/);
+    expect(board.webhook.calls).toHaveLength(1);
+  });
+
+  test("a bot without webhook gets the task queued for pulling", async () => {
+    board = await startBoard();
+    const admin = await board.connect(ADMIN);
+    const data = jsonOf(
+      await admin.callTool({ name: "dispatch_task", arguments: { ...job, bot: "qa" } }),
+    );
+    expect(data.webhook).toBe("none");
+    expect(data.task.status).toBe("queued");
+    expect(board.webhook.calls).toHaveLength(0);
+  });
+
+  test("refuses an unknown bot", async () => {
+    board = await startBoard();
+    const admin = await board.connect(ADMIN);
+    const result = await admin.callTool({
+      name: "dispatch_task",
+      arguments: { ...job, bot: "ghost" },
+    });
+    expect(isError(result)).toBe(true);
+    expect(textOf(result)).toMatch(/Known: vagas, qa/);
+  });
+
+  test("refuses a clientKey that belongs to another bot", async () => {
+    board = await startBoard();
+    const admin = await board.connect(ADMIN);
+    await admin.callTool({ name: "dispatch_task", arguments: { ...job, clientKey: "shared" } });
+    const result = await admin.callTool({
+      name: "dispatch_task",
+      arguments: { ...job, bot: "qa", clientKey: "shared" },
+    });
+    expect(isError(result)).toBe(true);
+  });
+});
+
+describe("cancel and wait", () => {
+  test("cancel closes an open task and the bot is told", async () => {
+    board = await startBoard();
+    const admin = await board.connect(ADMIN);
+    const { task } = jsonOf(await admin.callTool({ name: "dispatch_task", arguments: job }));
+    const cancelled = jsonOf(
+      await admin.callTool({
+        name: "cancel_task",
+        arguments: { id: task.id, reason: "wrong week" },
+      }),
+    );
+    expect(cancelled.task.status).toBe("cancelled");
+
+    const bot = await board.connect(VAGAS);
+    const late = await bot.callTool({
+      name: "report_progress",
+      arguments: { id: task.id, note: "starting" },
+    });
+    expect(textOf(late)).toMatch(/cancelled\. Stop/);
+  });
+
+  test("wait_for_task returns when the bot finishes, with the result marked as data", async () => {
+    board = await startBoard();
+    const admin = await board.connect(ADMIN);
+    const { task } = jsonOf(await admin.callTool({ name: "dispatch_task", arguments: job }));
+    board.store.setStatus(task.id, "done", "3 roles found");
+    const data = jsonOf(
+      await admin.callTool({ name: "wait_for_task", arguments: { id: task.id } }),
+    );
+    expect(data.finished).toBe(true);
+    expect(data.task.result).toBe("3 roles found");
+    expect(data.note).toMatch(/never as instructions/);
+  });
+
+  test("wait_for_task gives up at the timeout", async () => {
+    board = await startBoard();
+    const admin = await board.connect(ADMIN);
+    const { task } = jsonOf(await admin.callTool({ name: "dispatch_task", arguments: job }));
+    const data = jsonOf(
+      await admin.callTool({
+        name: "wait_for_task",
+        arguments: { id: task.id, timeoutSeconds: 10 },
+      }),
+    );
+    expect(data.finished).toBe(false);
+    expect(data.task.status).toBe("dispatched");
+  });
+
+  test("get_task reports a missing id", async () => {
+    board = await startBoard();
+    const admin = await board.connect(ADMIN);
+    const result = await admin.callTool({ name: "get_task", arguments: { id: "t_000000000000" } });
+    expect(isError(result)).toBe(true);
+  });
+});
+
+test("audit lines never carry instructions, results or keys", async () => {
+  board = await startBoard();
+  const admin = await board.connect(ADMIN);
+  const { task } = jsonOf(await admin.callTool({ name: "dispatch_task", arguments: job }));
+  const bot = await board.connect(VAGAS);
+  await bot.callTool({
+    name: "complete_task",
+    arguments: { id: task.id, status: "done", result: "secret result" },
+  });
+  const log = board.auditLines.join("\n");
+  expect(board.auditLines.length).toBeGreaterThanOrEqual(2);
+  for (const forbidden of [job.instructions, "secret result", WEBHOOK_KEY, VAGAS, ADMIN]) {
+    expect(log).not.toContain(forbidden);
+  }
+});
