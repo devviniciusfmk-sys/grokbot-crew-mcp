@@ -91,6 +91,8 @@ export async function startBoard(overrides: Partial<Config> = {}): Promise<Board
   http.listen(0, "127.0.0.1");
   await once(http, "listening");
   const url = `http://127.0.0.1:${(http.address() as AddressInfo).port}/mcp`;
+  // The real port is known only now. OAuth reads publicUrl on each request.
+  if (config.oauth) config.oauth.publicUrl = new URL(url).origin;
   const clients: Client[] = [];
 
   return {

@@ -3,6 +3,8 @@ import { Readable } from "node:stream";
 import type { ReadableStream as NodeReadableStream } from "node:stream/web";
 import { createMcpHandler } from "@modelcontextprotocol/server";
 import { bearerToken, identify, type Principal } from "./auth.js";
+import { OAuthServer } from "./oauth/server.js";
+import { OAuthStore } from "./oauth/store.js";
 import { buildServer } from "./server.js";
 import type { ToolContext } from "./tools/context.js";
 import { SERVER_VERSION } from "./version.js";
@@ -64,23 +66,37 @@ export function createHttpServer(ctx: ToolContext): Server {
     },
   );
 
-  return createServer(async (req, res) => {
+  const oauthStore = ctx.config.oauth ? new OAuthStore(ctx.config.dbPath) : undefined;
+  const oauth =
+    ctx.config.oauth && oauthStore
+      ? new OAuthServer(ctx.config, ctx.config.oauth, oauthStore, ctx.audit)
+      : undefined;
+
+  const server = createServer(async (req, res) => {
     const path = new URL(req.url ?? "/", "http://x").pathname;
     if (path === "/healthz" && req.method === "GET") {
       json(res, 200, { ok: true, version: SERVER_VERSION });
+      return;
+    }
+    try {
+      if (oauth && (await oauth.handle(req, res, path))) return;
+    } catch (error) {
+      process.stderr.write(`oauth: ${error instanceof Error ? error.name : "unknown"}\n`);
+      if (!res.headersSent) json(res, 500, { error: "internal error" });
       return;
     }
     if (path !== "/mcp") {
       json(res, 404, { error: "not found" });
       return;
     }
-    const principal = identify(ctx.config, bearerToken(req.headers.authorization));
+    const token = bearerToken(req.headers.authorization);
+    const principal = identify(ctx.config, token) ?? oauth?.principalFor(token);
     if (!principal) {
       json(
         res,
         401,
         { error: "missing or wrong bearer token" },
-        { "WWW-Authenticate": 'Bearer realm="grokbot-crew"' },
+        { "WWW-Authenticate": oauth ? oauth.challenge() : 'Bearer realm="grokbot-crew"' },
       );
       return;
     }
@@ -99,4 +115,6 @@ export function createHttpServer(ctx: ToolContext): Server {
       else res.end();
     }
   });
+  server.on("close", () => oauthStore?.close());
+  return server;
 }

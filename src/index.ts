@@ -25,7 +25,8 @@ server.listen(config.port, config.host, () => {
   process.stderr.write(
     `grokbot-crew-mcp ${SERVER_VERSION} on http://${config.host}:${config.port}/mcp ` +
       `(${config.bots.length} bots, profile ${config.profile}, daily limit ${config.dailyDispatchLimit}` +
-      `${config.configFile ? `, config ${config.configFile}` : ""})\n`,
+      `${config.configFile ? `, config ${config.configFile}` : ""}` +
+      `${config.oauth ? `, OAuth on ${config.oauth.publicUrl} client ${config.oauth.staticClientId}` : ""})\n`,
   );
   const unlimited = [
     config.dailyDispatchLimit === "unlimited" ? "all bots" : undefined,
