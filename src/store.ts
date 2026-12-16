@@ -188,11 +188,15 @@ export class TaskStore {
   }
 
   /** Webhook calls since midnight UTC. Failed calls count too: they may still have reached xAI. */
-  dispatchesToday(): number {
+  dispatchesToday(bot?: string): number {
     const midnight = `${this.stamp().slice(0, 10)}T00:00:00.000Z`;
-    const row = this.db
-      .prepare("SELECT COUNT(*) AS n FROM tasks WHERE dispatched_at >= ?")
-      .get(midnight) as { n: number };
+    const row = (
+      bot
+        ? this.db
+            .prepare("SELECT COUNT(*) AS n FROM tasks WHERE dispatched_at >= ? AND bot = ?")
+            .get(midnight, bot)
+        : this.db.prepare("SELECT COUNT(*) AS n FROM tasks WHERE dispatched_at >= ?").get(midnight)
+    ) as { n: number };
     return row.n;
   }
 
