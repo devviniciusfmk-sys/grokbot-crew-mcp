@@ -643,6 +643,34 @@ describe("dynamic registration with the official MCP client", () => {
 });
 
 describe("token store", () => {
+  test("a refresh that loses the race to the same token revokes the whole sign-in", () => {
+    const path = join(mkdtempSync(join(tmpdir(), "crew-")), "crew.db");
+    const store = new OAuthStore(path);
+    store.ensureStaticClient("grokbot-crew");
+    const first = store.issueTokens("grokbot-crew", "bot:vagas");
+    // A second server process (same file) wins the refresh between our read and our update.
+    const rival = new OAuthStore(path);
+    const internals = store as unknown as { findToken: (token: string) => unknown };
+    const read = internals.findToken.bind(store);
+    let winner: string | undefined;
+    internals.findToken = (token) => {
+      const row = read(token);
+      if (!winner) {
+        const won = rival.refresh("grokbot-crew", token);
+        if (won.ok) winner = won.tokens.access_token;
+      }
+      return row;
+    };
+    expect(store.refresh("grokbot-crew", first.refresh_token)).toEqual({
+      ok: false,
+      reason: "reused",
+    });
+    expect(winner).toBeDefined();
+    expect(store.roleForAccessToken(winner as string)).toBeUndefined();
+    rival.close();
+    store.close();
+  });
+
   test("access tokens expire after an hour, refresh tokens keep working", () => {
     let now = 1_000_000;
     const store = new OAuthStore(":memory:", () => now);

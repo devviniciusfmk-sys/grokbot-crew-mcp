@@ -90,7 +90,7 @@
 - **Decision:** an optional OAuth 2.1 server inside the same process: discovery metadata,
   dynamic registration, an approval page where I pick the role and type an owner password,
   PKCE S256 only, one-hour access tokens, refresh tokens that rotate. Static tokens stay.
-- **Cost:** more security code to keep right (121 tests now). One owner password guards every
+- **Cost:** more security code to keep right (122 tests now). One owner password guards every
   sign-in, and five wrong tries lock the page for 15 minutes, which an attacker could also do.
 
 ## D-013 A fixed public client id, and an exact redirect allow list
