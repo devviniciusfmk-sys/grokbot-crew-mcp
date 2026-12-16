@@ -57,8 +57,10 @@ export interface OAuthConfig {
   publicUrl: string;
   /** Typed by the owner on the approval page. Never sent to Grok. */
   ownerPassword: string;
-  /** Optional allow list for redirect hosts. Empty: any https redirect is accepted. */
-  redirectHosts: string[];
+  /** Exact redirect URIs a client may use. Empty: every sign-in is refused until you add one. */
+  redirectAllow: string[];
+  /** Open /register (dynamic client registration). Off unless GROKBOT_CREW_OAUTH_ALLOW_DCR=1. */
+  allowDcr: boolean;
   /** Fixed public client id to type in Grok Bot's "Client ID" field (PKCE, no secret). */
   staticClientId: string;
 }
@@ -194,6 +196,27 @@ function loadBot(name: string, env: NodeJS.ProcessEnv): BotConfig {
   return bot;
 }
 
+/**
+ * A redirect URI we can compare exactly: https (http only on localhost), no user info,
+ * no query and no fragment. Returns it unchanged so the comparison stays exact.
+ */
+export function checkRedirectUri(label: string, raw: string): string {
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    throw new ConfigError(`${label}: "${raw}" is not a valid URL.`);
+  }
+  const local = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
+  const schemeOk = url.protocol === "https:" || (local && url.protocol === "http:");
+  if (!schemeOk || url.username || url.password || url.search || url.hash) {
+    throw new ConfigError(
+      `${label}: "${raw}" must be https, with no user info, query or fragment.`,
+    );
+  }
+  return raw;
+}
+
 function loadOAuth(env: NodeJS.ProcessEnv): OAuthConfig | undefined {
   const rawUrl = env.GROKBOT_CREW_PUBLIC_URL?.trim();
   const password = env.GROKBOT_CREW_OWNER_PASSWORD ?? "";
@@ -209,22 +232,29 @@ function loadOAuth(env: NodeJS.ProcessEnv): OAuthConfig | undefined {
       "GROKBOT_CREW_PUBLIC_URL must be only scheme and host, like https://crew.example.com.",
     );
   }
-  if (password.length < MIN_PASSWORD_LENGTH) {
+  if (password.trim().length < MIN_PASSWORD_LENGTH) {
     throw new ConfigError(
       `GROKBOT_CREW_OWNER_PASSWORD must have at least ${MIN_PASSWORD_LENGTH} characters.`,
     );
   }
-  const redirectHosts = (env.GROKBOT_CREW_OAUTH_REDIRECT_HOSTS ?? "")
+  const redirectAllow = (env.GROKBOT_CREW_OAUTH_REDIRECT_ALLOW ?? "")
     .split(",")
-    .map((host) => host.trim().toLowerCase())
-    .filter(Boolean);
+    .map((item) => item.trim())
+    .filter(Boolean)
+    .map((item) => checkRedirectUri("GROKBOT_CREW_OAUTH_REDIRECT_ALLOW", item));
   const staticClientId = env.GROKBOT_CREW_OAUTH_CLIENT_ID?.trim() || "grokbot-crew";
   if (!/^[A-Za-z0-9._-]{3,64}$/.test(staticClientId)) {
     throw new ConfigError(
       "GROKBOT_CREW_OAUTH_CLIENT_ID must be 3 to 64 letters, numbers, dots or dashes.",
     );
   }
-  return { publicUrl: url.origin, ownerPassword: password, redirectHosts, staticClientId };
+  return {
+    publicUrl: url.origin,
+    ownerPassword: password,
+    redirectAllow,
+    allowDcr: flag(env.GROKBOT_CREW_OAUTH_ALLOW_DCR),
+    staticClientId,
+  };
 }
 
 /** Secrets and bots come from env. Policy (profile, limits, switches) can also come from the config file. */
