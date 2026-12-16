@@ -298,16 +298,29 @@ describe("approval page", () => {
     for (let i = 0; i < 4; i++) {
       await answer(next, { action: "approve", role: "admin", password: `wrong-${i}` });
     }
-    // Only 4 new mistakes after the good one: not locked.
-    expect((await answer(next, { action: "approve", role: "admin", password: "x" })).status).toBe(
-      400,
-    );
+    // The good password cleared the old mistakes, so the 5th new one is still just "wrong".
+    const fifth = await answer(next, { action: "approve", role: "admin", password: "x" });
+    expect(fifth.status).toBe(400);
+    const fifthText = await fifth.text();
+    expect(fifthText).toContain("Wrong password");
+    expect(fifthText).not.toContain("Too many wrong passwords");
     const locked = await answer(next, { action: "approve", role: "admin", password: PASSWORD });
     expect(await locked.text()).toContain("Too many wrong passwords");
     board.tick(15 * 60 * 1000 + 1);
     const fresh = await openApproval(authorizeUrl("grokbot-crew", pkce().challenge));
     const open = await answer(fresh, { action: "approve", role: "admin", password: PASSWORD });
     expect(open.status).toBe(302);
+  });
+
+  test("at most 200 sign-ins can wait at once", async () => {
+    board = await startWithOAuth();
+    const { challenge } = pkce();
+    for (let i = 0; i < 200; i++) {
+      expect((await fetch(authorizeUrl("grokbot-crew", challenge))).status).toBe(200);
+    }
+    const extra = await fetch(authorizeUrl("grokbot-crew", challenge));
+    expect(extra.status).toBe(503);
+    expect(await extra.text()).toContain("Too many sign-ins waiting");
   });
 
   test("no role is picked for you", async () => {
@@ -448,6 +461,26 @@ describe("token endpoint", () => {
       body: "{}",
     });
     expect(blocked.status).toBe(401);
+  });
+
+  test("two refreshes with the same token at once: the winner's new token dies too", async () => {
+    board = await startWithOAuth();
+    const first = await signIn("bot:vagas");
+    const fields = {
+      grant_type: "refresh_token",
+      client_id: "grokbot-crew",
+      refresh_token: first.refresh_token,
+    };
+    const answers = await Promise.all([token(fields), token(fields)]);
+    expect(answers.map((r) => r.status).sort()).toEqual([200, 400]);
+    const winner = answers.find((r) => r.status === 200) as Response;
+    const { access_token } = (await winner.json()) as { access_token: string };
+    const after = await fetch(board.url, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${access_token}` },
+      body: "{}",
+    });
+    expect(after.status).toBe(401);
   });
 
   test("a bot removed from the config loses its OAuth access", async () => {
