@@ -156,3 +156,43 @@ test("refuses a bad port instead of guessing", () => {
     expect(() => loadConfig({ ...base, GROKBOT_CREW_PORT: bad })).toThrow(/GROKBOT_CREW_PORT/);
   }
 });
+
+describe("OAuth settings", () => {
+  const withOAuth = {
+    ...base,
+    GROKBOT_CREW_PUBLIC_URL: "https://crew.example.com/",
+    GROKBOT_CREW_OWNER_PASSWORD: "p".repeat(16),
+  };
+
+  test("off unless both the URL and the password are set", () => {
+    expect(loadConfig(base).oauth).toBeUndefined();
+    expect(() => loadConfig({ ...base, GROKBOT_CREW_PUBLIC_URL: "https://x.dev" })).toThrow(
+      ConfigError,
+    );
+  });
+
+  test("reads URL, fixed client id and the redirect allow list", () => {
+    const config = loadConfig({
+      ...withOAuth,
+      GROKBOT_CREW_OAUTH_REDIRECT_HOSTS: "Grok.com, x.ai",
+    });
+    expect(config.oauth).toEqual({
+      publicUrl: "https://crew.example.com",
+      ownerPassword: "p".repeat(16),
+      redirectHosts: ["grok.com", "x.ai"],
+      staticClientId: "grokbot-crew",
+    });
+  });
+
+  test("refuses a short password, plain http and a URL with a path", () => {
+    expect(() => loadConfig({ ...withOAuth, GROKBOT_CREW_OWNER_PASSWORD: "short" })).toThrow(
+      /16 characters/,
+    );
+    expect(() =>
+      loadConfig({ ...withOAuth, GROKBOT_CREW_PUBLIC_URL: "http://crew.example.com" }),
+    ).toThrow(/https/);
+    expect(() =>
+      loadConfig({ ...withOAuth, GROKBOT_CREW_PUBLIC_URL: "https://crew.example.com/mcp" }),
+    ).toThrow(/only scheme and host/);
+  });
+});

@@ -48,6 +48,19 @@ export interface Config {
   /** Where the config file came from, if any. */
   configFile?: string;
   webhookTimeoutMs: number;
+  /** Set: Grok Bot can connect with "Sign in" (OAuth) instead of a pasted token. */
+  oauth?: OAuthConfig;
+}
+
+export interface OAuthConfig {
+  /** Public https address of this server, like https://crew.example.com. No path. */
+  publicUrl: string;
+  /** Typed by the owner on the approval page. Never sent to Grok. */
+  ownerPassword: string;
+  /** Optional allow list for redirect hosts. Empty: any https redirect is accepted. */
+  redirectHosts: string[];
+  /** Fixed public client id to type in Grok Bot's "Client ID" field (PKCE, no secret). */
+  staticClientId: string;
 }
 
 export class ConfigError extends Error {
@@ -57,6 +70,7 @@ export class ConfigError extends Error {
 const TRUE_VALUES = new Set(["1", "true", "yes", "on"]);
 const BOT_NAME = /^[a-z][a-z0-9-]{0,31}$/;
 export const MIN_TOKEN_LENGTH = 24;
+export const MIN_PASSWORD_LENGTH = 16;
 
 function flag(value: string | undefined): boolean {
   return value !== undefined && TRUE_VALUES.has(value.trim().toLowerCase());
@@ -180,6 +194,39 @@ function loadBot(name: string, env: NodeJS.ProcessEnv): BotConfig {
   return bot;
 }
 
+function loadOAuth(env: NodeJS.ProcessEnv): OAuthConfig | undefined {
+  const rawUrl = env.GROKBOT_CREW_PUBLIC_URL?.trim();
+  const password = env.GROKBOT_CREW_OWNER_PASSWORD ?? "";
+  if (!rawUrl && !password) return undefined;
+  if (!rawUrl || !password) {
+    throw new ConfigError(
+      "OAuth needs both GROKBOT_CREW_PUBLIC_URL and GROKBOT_CREW_OWNER_PASSWORD (or neither).",
+    );
+  }
+  const url = new URL(checkWebhookUrl("GROKBOT_CREW_PUBLIC_URL", rawUrl));
+  if (url.pathname !== "/" || url.search || url.hash) {
+    throw new ConfigError(
+      "GROKBOT_CREW_PUBLIC_URL must be only scheme and host, like https://crew.example.com.",
+    );
+  }
+  if (password.length < MIN_PASSWORD_LENGTH) {
+    throw new ConfigError(
+      `GROKBOT_CREW_OWNER_PASSWORD must have at least ${MIN_PASSWORD_LENGTH} characters.`,
+    );
+  }
+  const redirectHosts = (env.GROKBOT_CREW_OAUTH_REDIRECT_HOSTS ?? "")
+    .split(",")
+    .map((host) => host.trim().toLowerCase())
+    .filter(Boolean);
+  const staticClientId = env.GROKBOT_CREW_OAUTH_CLIENT_ID?.trim() || "grokbot-crew";
+  if (!/^[A-Za-z0-9._-]{3,64}$/.test(staticClientId)) {
+    throw new ConfigError(
+      "GROKBOT_CREW_OAUTH_CLIENT_ID must be 3 to 64 letters, numbers, dots or dashes.",
+    );
+  }
+  return { publicUrl: url.origin, ownerPassword: password, redirectHosts, staticClientId };
+}
+
 /** Secrets and bots come from env. Policy (profile, limits, switches) can also come from the config file. */
 export function loadConfig(
   env: NodeJS.ProcessEnv = process.env,
@@ -236,5 +283,6 @@ export function loadConfig(
       : (file.dailyLimit ?? 20),
     configFile: path,
     webhookTimeoutMs: 10_000,
+    oauth: loadOAuth(env),
   };
 }
