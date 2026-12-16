@@ -53,11 +53,16 @@ stateDiagram-v2
 
 1. Orchestrator calls `dispatch_task` with the admin token.
 2. The server finds the task by `clientKey`, or creates it as `queued`.
-3. If it was already sent fine, it returns it and stops. No second run.
-4. It checks the daily limit, then POSTs `{task_id, title, mission, instructions, how_to_answer}`
-   to the bot's routine webhook with `Authorization: Bearer <key>`.
-5. `200` marks the task `dispatched`. Anything else keeps it `queued` and returns the retry key.
-6. The bot's routine reads the body, then uses the MCP tools to report and finish.
+3. In **one transaction** it checks the task and books an attempt: a closed task, one already
+   sent, one being sent right now, or one with an uncertain last send is refused; then the
+   global and per-bot daily limits. The attempt is saved with `delivery = sending`.
+4. Only then it POSTs `{task_id, title, mission, how_to_answer}` to the bot's routine webhook
+   with `Authorization: Bearer <key>`. No instructions in the body, and redirects are refused.
+5. The answer sets `delivery`:
+   - `200`: `sent`, the task moves to `dispatched`;
+   - any other status or a redirect: `failed`, the task stays `queued`, a retry is fine;
+   - a timeout or a cut connection: `uncertain`. A retry needs `confirmResend: true`.
+6. The bot's routine reads the id, calls `get_task` for the instructions, then reports and finishes.
 
 If the bot is very fast and finishes before step 5 ends, the store keeps `done`
 (the update only moves `queued` to `dispatched`).

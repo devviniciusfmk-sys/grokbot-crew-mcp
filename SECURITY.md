@@ -12,7 +12,8 @@ not a public issue.
 - Every caller needs a bearer token of 24+ characters. Tokens must all be different and are
   compared in constant time. Wrong or missing token: `401`, no MCP code runs.
 - A bot only sees its own tasks. Another bot's task id gives the same answer as a missing one.
-- Webhook URLs must be `https` (plain `http` only for localhost).
+- Webhook URLs must be `https` (plain `http` only for localhost). Redirects are never followed,
+  and the body carries only the task id, title and mission.
 - Bot results and notes go back to the orchestrator with a note that they are data, not instructions.
 - The audit log never has instructions, results, notes or keys.
 

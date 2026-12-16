@@ -88,11 +88,11 @@ gets orchestrator tools, a bot gets bot tools for its own tasks. More in
 
 **Orchestrator, writes (profile `standard` or `full`, see [Configuration](#configuration))**
 
-| Tool            | What it does                                                                   |
-| --------------- | ------------------------------------------------------------------------------ |
-| `dispatch_many` | Same task to several bots at once, in parallel, one task id per bot            |
-| `dispatch_task` | Saves a task and starts the bot's routine. Same `clientKey` never runs twice   |
-| `cancel_task`   | Closes an open task. The bot is told on its next call (Grok's run keeps going) |
+| Tool            | What it does                                                                                       |
+| --------------- | -------------------------------------------------------------------------------------------------- |
+| `dispatch_many` | Same task to several bots at once, in parallel, one task id per bot                                |
+| `dispatch_task` | Saves a task and starts the bot's routine. After a success, the same `clientKey` never sends again |
+| `cancel_task`   | Closes an open task. The bot is told on its next call (Grok's run keeps going)                     |
 
 **Bot side (each bot only sees its own tasks)**
 
@@ -140,7 +140,7 @@ To run the real server:
 cp .env.example .env          # fill the tokens: openssl rand -hex 32
 npm run build
 node --env-file=.env dist/index.js
-# grokbot-crew-mcp 0.1.0 on http://127.0.0.1:8787/mcp (2 bots, dispatch off)
+# grokbot-crew-mcp 0.2.0 on http://127.0.0.1:8787/mcp (2 bots, profile readonly, daily limit 20)
 ```
 
 It listens on `127.0.0.1` by default. Grok Bot runs in xAI's cloud, so to reach it you put
@@ -164,23 +164,29 @@ What the orchestrator sends and gets back (real output from a local run, trimmed
   "instructions": "Remote junior fullstack roles open to Brazil. Official ATS pages only.",
   "mission": "M-016-vagas", "clientKey": "vagas-2026-12-16" }
 
-// answer
+// answer: a short summary, never the instructions back
 { "clientKey": "vagas-2026-12-16",
   "task": { "id": "t_6cda59556b04", "bot": "vagas", "status": "dispatched",
-            "dispatchedAt": "2026-12-16T19:52:49.274Z", "dispatchError": null } }
+            "delivery": "sent", "dispatchedAt": "2026-12-16T19:52:49.274Z" } }
 ```
 
-The webhook body the bot's routine receives:
+The webhook body the bot's routine receives. The instructions are not in it: the bot reads
+them with `get_task` and its own token, so they never travel through the webhook.
 
 ```json
 {
   "task_id": "t_6cda59556b04",
   "title": "Find junior roles this week",
   "mission": "M-016-vagas",
-  "instructions": "Remote junior fullstack roles open to Brazil. Official ATS pages only.",
-  "how_to_answer": "Use the grokbot-crew MCP tools: report_progress while you work, complete_task when you finish."
+  "how_to_answer": "Call get_task with this task_id on the grokbot-crew MCP server, then report_progress while you work and complete_task when you finish."
 }
 ```
+
+**Retries.** Limits and duplicates are checked in one database transaction before the webhook
+call, so two calls at the same time can't both send. Every try counts toward the daily limit.
+A clear "no" from Grok (any status but 200, or a redirect, which is never followed) keeps the
+task queued for a retry. No clear answer (a timeout) marks it **uncertain**: the run may have
+started, so a retry is refused until you check, or repeat with `confirmResend: true`.
 
 After the bot calls `report_progress` and `complete_task`, `get_task` returns:
 
@@ -207,7 +213,7 @@ src/
   dispatch.ts         limits, retry key, one dispatch
   config.ts           env + config file, profiles
   auth.ts audit.ts results.ts
-tests/                39 tests, real HTTP + fake webhook
+tests/                66 tests, real HTTP + fake webhook
 scripts/demo.ts       the local demo
 docs/                 ARCHITECTURE, CONFIGURATION, DECISIONS, SETUP, screenshots
 examples/             controlled and unrestricted config files
@@ -219,11 +225,13 @@ examples/             controlled and unrestricted config files
 npm test
 ```
 
-39 tests. They start the real HTTP server on a random port, connect real MCP clients with
+66 tests. They start the real HTTP server on a random port, connect real MCP clients with
 the admin and bot tokens, and point the webhook at a fake routine endpoint that records
-each call. They cover the read-only mode, retries with the same key, a failing webhook,
-the daily limit, bots that try to touch another bot's task, the 401s, an old (2025-era)
-MCP client, and that the audit log never holds instructions, results or keys.
+each call. They cover the profiles and config file, the same key sent twice at the same
+time, two tasks racing for the last slot of the day, a failing, slow or redirecting webhook,
+a cancelled task that must not go out again, bots that try to touch another bot's task, the
+401s, an old (2025-era) MCP client, an old database, and that logs never hold instructions,
+results or keys.
 
 ![tests](docs/screenshots/tests.png)
 
@@ -252,9 +260,14 @@ webhooks in and MCP out. That changed the design from "a client for Grok" into "
 both sides talk to". My decisions and their costs are in
 [docs/DECISIONS.md](docs/DECISIONS.md).
 
-I work with AI coding agents. Claude Code wrote most of the code from my design and rules
-in [AGENTS.md](AGENTS.md). A model from another company reviews it before I merge, and I
-check every change myself.
+I work with AI coding agents. Claude Code wrote the code from my design, the rules in
+[AGENTS.md](AGENTS.md) and the decisions in [docs/DECISIONS.md](docs/DECISIONS.md).
+
+To be honest about the order: the first 17 commits went straight to `main` the same day,
+without a pull request. The review came after the push. Three agents from other companies
+(Grok for QA and for the human-style review, Codex for code volume) checked it and sent
+back 12 fixes. The worst was the daily limit: with a limit of 2, the QA got 3 webhook calls.
+Those fixes came in through a pull request, and since then every change does.
 
 ## Roadmap
 
