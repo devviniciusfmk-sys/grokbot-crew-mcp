@@ -16,10 +16,15 @@ not a public issue.
   and the body carries only the task id, title and mission.
 - Bot results and notes go back to the orchestrator with a note that they are data, not instructions.
 - The audit log never has instructions, results, notes or keys.
+- OAuth (optional): PKCE S256 only, codes work once and last 60 seconds, the approval page needs
+  the owner password, sends no scripts and can't be framed. Tokens are stored as hashes. A replayed
+  refresh token signs that client and role out.
 
 ## What it can't protect you from
 
 - Anyone with a bot token can act as that bot. Keep tokens in `.env` (not in git) and
   rotate them if one leaks.
 - `cancel_task` doesn't stop a run already going inside Grok Bot.
-- No rate limit on failed logins yet (it's on the roadmap). Use long random tokens.
+- No rate limit on wrong bearer tokens yet (it's on the roadmap). Use long random tokens.
+- The OAuth page locks for 15 minutes after five wrong passwords. Someone who knows the URL
+  can trigger that lock on purpose. Pick a long owner password; it can't be guessed in five tries.
