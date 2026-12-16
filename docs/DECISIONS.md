@@ -16,7 +16,7 @@
 - **Cost:** fewer powers (no create bot, no transcripts). In exchange, nothing breaks when
   the app changes, and I don't risk my account.
 
-## D-003 Read-only by default, plus a daily cap
+## D-003 Read-only by default, plus a daily cap (switches now in D-007)
 
 - **Context:** every dispatch spends my Grok plan. A model in a loop could start many runs.
 - **Decision:** `dispatch_task` and `cancel_task` only exist with
@@ -43,3 +43,41 @@
   behind the 2.5 server package.
 - **Decision:** a 30-line adapter in `src/http.ts` from Node's request to a web `Request`.
 - **Cost:** code I maintain. I'll switch when the adapter catches up.
+
+## D-007 Rules in a config file, secrets in env
+
+- **Context:** I want full control over my own bots, but people who use the repo need safe limits.
+  One env switch (`ALLOW_DISPATCH`) was not enough to say both.
+- **Decision:** `grokbot-crew.config.json` with three profiles, a daily limit that can be
+  `"unlimited"`, per-tool and per-bot switches. Validated with Zod at startup. Env still wins, so
+  one machine can differ. Secrets never go in the file.
+- **Cost:** two places to look. The README and docs/CONFIGURATION.md say which goes where.
+
+## D-008 "unlimited" is never a default
+
+- **Context:** no cap means a looping model can spend the whole plan.
+- **Decision:** the full profile keeps the limit of 20 unless the file or env says `"unlimited"`
+  in words, and then every start prints a warning.
+- **Cost:** one more line to write for the unrestricted mode.
+
+## D-009 Book the attempt before the webhook call
+
+- **Context:** the M-016 review found that checking the limit and then awaiting the webhook let
+  parallel calls slip through: limit 2 gave 3 calls, and the same key in parallel sent twice.
+- **Decision:** an `attempts` table and a `delivery` state. Checks and the booking happen in one
+  `BEGIN IMMEDIATE` transaction before any network call. Every attempt counts.
+- **Cost:** a failed try uses a slot of the day, even if Grok never saw it.
+
+## D-010 Uncertain sends wait for a person
+
+- **Context:** after a timeout we can't know if Grok started the run. Sending again could run it twice.
+- **Decision:** mark it `uncertain` and refuse a retry until the caller checks the task or sends
+  `confirmResend: true`.
+- **Cost:** one more step after a timeout.
+
+## D-011 Only the task id in the webhook
+
+- **Context:** the webhook URL is a secret, but a redirect could still send the body somewhere else.
+- **Decision:** the body has id, title and mission only, and redirects are refused. The bot reads
+  the instructions with `get_task` and its own token.
+- **Cost:** the bot needs the MCP connector set up. It needs it anyway to answer.

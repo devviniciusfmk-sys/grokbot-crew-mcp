@@ -1,3 +1,24 @@
+import { existsSync, readFileSync } from "node:fs";
+import { z } from "zod";
+
+/** A daily cap on routine runs, or "unlimited" (must be written on purpose). */
+export type Limit = number | "unlimited";
+
+export const READ_TOOLS = ["list_bots", "list_tasks", "get_task", "wait_for_task"] as const;
+export const WRITE_TOOLS = ["dispatch_task", "dispatch_many", "cancel_task"] as const;
+export const ADMIN_TOOLS = [...READ_TOOLS, ...WRITE_TOOLS] as const;
+export type AdminTool = (typeof ADMIN_TOOLS)[number];
+
+/** What each profile turns on. Tool switches in the config file can change it after. */
+export const PROFILES = {
+  readonly: [...READ_TOOLS],
+  standard: [...READ_TOOLS, "dispatch_task", "dispatch_many"],
+  full: [...ADMIN_TOOLS],
+} as const satisfies Record<string, readonly AdminTool[]>;
+export type Profile = keyof typeof PROFILES;
+
+export const DEFAULT_CONFIG_FILE = "grokbot-crew.config.json";
+
 export interface BotConfig {
   /** Short name used in tools, like "vagas" or "qa". Lowercase. */
   name: string;
@@ -6,6 +27,10 @@ export interface BotConfig {
   /** Routine webhook from Grok Bot (Routine > Webhook). Optional: without it the bot only pulls. */
   webhookUrl?: string;
   webhookKey?: string;
+  /** false: dispatch_task refuses this bot. Its own tools keep working. */
+  dispatch: boolean;
+  /** Per-bot cap, checked on top of the global one. Undefined: only the global cap. */
+  dailyLimit?: Limit;
 }
 
 export interface Config {
@@ -15,10 +40,13 @@ export interface Config {
   /** Token for the orchestrator side (Claude Code, Muse...). */
   adminToken: string;
   bots: BotConfig[];
-  /** dispatch_task and cancel_task are only registered when this is true. */
-  allowDispatch: boolean;
-  /** Max webhook dispatches per UTC day, to protect the Grok plan usage. */
-  dailyDispatchLimit: number;
+  profile: Profile;
+  /** Orchestrator tools that get registered. Bot tools are always on. */
+  tools: Set<AdminTool>;
+  /** Max webhook dispatches per UTC day for all bots together, to protect the Grok plan usage. */
+  dailyDispatchLimit: Limit;
+  /** Where the config file came from, if any. */
+  configFile?: string;
   webhookTimeoutMs: number;
 }
 
@@ -34,10 +62,77 @@ function flag(value: string | undefined): boolean {
   return value !== undefined && TRUE_VALUES.has(value.trim().toLowerCase());
 }
 
-function positiveInt(value: string | undefined, fallback: number): number {
-  if (!value) return fallback;
+function port(value: string | undefined): number {
+  if (!value?.trim()) return 8787;
   const parsed = Number(value);
-  return Number.isInteger(parsed) && parsed > 0 ? parsed : fallback;
+  if (!Number.isInteger(parsed) || parsed < 1 || parsed > 65535) {
+    throw new ConfigError("GROKBOT_CREW_PORT must be a port number between 1 and 65535.");
+  }
+  return parsed;
+}
+
+const limitSchema = z.union([z.number().int().positive(), z.literal("unlimited")]);
+
+const fileSchema = z
+  .object({
+    profile: z.enum(["readonly", "standard", "full"]).optional(),
+    dailyLimit: limitSchema.optional(),
+    tools: z.partialRecord(z.enum(ADMIN_TOOLS), z.boolean()).optional(),
+    bots: z
+      .record(
+        z.string(),
+        z.object({ dispatch: z.boolean().optional(), dailyLimit: limitSchema.optional() }).strict(),
+      )
+      .optional(),
+  })
+  .strict();
+type FileConfig = z.infer<typeof fileSchema>;
+
+export function parseLimit(label: string, raw: string): Limit {
+  const value = raw.trim().toLowerCase();
+  if (value === "unlimited") return "unlimited";
+  const parsed = Number(value);
+  if (!Number.isInteger(parsed) || parsed <= 0) {
+    throw new ConfigError(`${label} must be a whole number above 0 or "unlimited".`);
+  }
+  return parsed;
+}
+
+export type FileReader = (path: string) => string | undefined;
+
+const readIfExists: FileReader = (path) =>
+  existsSync(path) ? readFileSync(path, "utf8") : undefined;
+
+function loadFile(env: NodeJS.ProcessEnv, read: FileReader): { file: FileConfig; path?: string } {
+  const explicit = env.GROKBOT_CREW_CONFIG?.trim();
+  const path = explicit || DEFAULT_CONFIG_FILE;
+  const raw = read(path);
+  if (raw === undefined) {
+    if (explicit) throw new ConfigError(`Config file ${path} not found.`);
+    return { file: {} };
+  }
+  let json: unknown;
+  try {
+    json = JSON.parse(raw);
+  } catch {
+    throw new ConfigError(`Config file ${path} is not valid JSON.`);
+  }
+  const parsed = fileSchema.safeParse(json);
+  if (!parsed.success) {
+    const issue = parsed.error.issues[0];
+    const where = issue?.path.length ? issue.path.join(".") : "(top level)";
+    throw new ConfigError(`Config file ${path}: ${where}: ${issue?.message ?? "invalid"}.`);
+  }
+  return { file: parsed.data, path };
+}
+
+function resolveTools(profile: Profile, switches: FileConfig["tools"]): Set<AdminTool> {
+  const tools = new Set<AdminTool>(PROFILES[profile]);
+  for (const [name, on] of Object.entries(switches ?? {}) as [AdminTool, boolean][]) {
+    if (on) tools.add(name);
+    else tools.delete(name);
+  }
+  return tools;
 }
 
 function requireToken(label: string, value: string | undefined): string {
@@ -72,7 +167,11 @@ function loadBot(name: string, env: NodeJS.ProcessEnv): BotConfig {
     throw new ConfigError(`Bot name "${name}" must be lowercase letters, numbers or dashes.`);
   }
   const prefix = `GROKBOT_CREW_BOT_${envKey(name)}`;
-  const bot: BotConfig = { name, token: requireToken(`${prefix}_TOKEN`, env[`${prefix}_TOKEN`]) };
+  const bot: BotConfig = {
+    name,
+    token: requireToken(`${prefix}_TOKEN`, env[`${prefix}_TOKEN`]),
+    dispatch: true,
+  };
   const webhookUrl = env[`${prefix}_WEBHOOK_URL`]?.trim();
   if (webhookUrl) {
     bot.webhookUrl = checkWebhookUrl(`${prefix}_WEBHOOK_URL`, webhookUrl);
@@ -81,7 +180,12 @@ function loadBot(name: string, env: NodeJS.ProcessEnv): BotConfig {
   return bot;
 }
 
-export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
+/** Secrets and bots come from env. Policy (profile, limits, switches) can also come from the config file. */
+export function loadConfig(
+  env: NodeJS.ProcessEnv = process.env,
+  read: FileReader = readIfExists,
+): Config {
+  const { file, path } = loadFile(env, read);
   const names = (env.GROKBOT_CREW_BOTS ?? "")
     .split(",")
     .map((item) => item.trim().toLowerCase())
@@ -93,20 +197,44 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     throw new ConfigError("GROKBOT_CREW_BOTS has the same bot twice.");
   }
   const bots = names.map((name) => loadBot(name, env));
+  for (const name of Object.keys(file.bots ?? {})) {
+    if (!names.includes(name)) {
+      throw new ConfigError(`Config file names bot "${name}", but it is not in GROKBOT_CREW_BOTS.`);
+    }
+  }
+  for (const bot of bots) {
+    const override = file.bots?.[bot.name];
+    if (override?.dispatch === false) bot.dispatch = false;
+    if (override?.dailyLimit !== undefined) bot.dailyLimit = override.dailyLimit;
+  }
   const adminToken = requireToken("GROKBOT_CREW_ADMIN_TOKEN", env.GROKBOT_CREW_ADMIN_TOKEN);
   const tokens = new Set([adminToken, ...bots.map((bot) => bot.token)]);
   if (tokens.size !== bots.length + 1) {
     throw new ConfigError("Every bot and the admin need a different token.");
   }
 
+  const envProfile = env.GROKBOT_CREW_PROFILE?.trim().toLowerCase();
+  if (envProfile && !(envProfile in PROFILES)) {
+    throw new ConfigError("GROKBOT_CREW_PROFILE must be readonly, standard or full.");
+  }
+  // Order: env profile, then the file, then the old ALLOW_DISPATCH switch. Default stays read-only.
+  const profile: Profile =
+    (envProfile as Profile | undefined) ??
+    file.profile ??
+    (flag(env.GROKBOT_CREW_ALLOW_DISPATCH) ? "standard" : "readonly");
+
   return {
     host: env.GROKBOT_CREW_HOST?.trim() || "127.0.0.1",
-    port: positiveInt(env.GROKBOT_CREW_PORT, 8787),
+    port: port(env.GROKBOT_CREW_PORT),
     dbPath: env.GROKBOT_CREW_DB?.trim() || "data/crew.db",
     adminToken,
     bots,
-    allowDispatch: flag(env.GROKBOT_CREW_ALLOW_DISPATCH),
-    dailyDispatchLimit: positiveInt(env.GROKBOT_CREW_DAILY_LIMIT, 20),
+    profile,
+    tools: resolveTools(profile, file.tools),
+    dailyDispatchLimit: env.GROKBOT_CREW_DAILY_LIMIT?.trim()
+      ? parseLimit("GROKBOT_CREW_DAILY_LIMIT", env.GROKBOT_CREW_DAILY_LIMIT)
+      : (file.dailyLimit ?? 20),
+    configFile: path,
     webhookTimeoutMs: 10_000,
   };
 }

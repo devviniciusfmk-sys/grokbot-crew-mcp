@@ -1,17 +1,27 @@
 import type { BotConfig } from "./config.js";
 import type { Task } from "./store.js";
 
-export interface WebhookOutcome {
-  ok: boolean;
-  /** Short reason when it failed. Never includes the key. */
-  error?: string;
-}
+/**
+ * sent: Grok Bot answered 200, the run was accepted (not finished).
+ * failed: Grok Bot clearly did not start a run (other status, redirect, nothing listening).
+ * uncertain: no clear answer (timeout, connection cut). The run may have started.
+ */
+export type WebhookOutcome =
+  { delivery: "sent" } | { delivery: "failed" | "uncertain"; error: string };
 
 export type FetchLike = (url: string, init: RequestInit) => Promise<Response>;
 
+/** Errors that happen before the request reaches anyone. */
+const NOT_SENT_CODES = new Set(["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN", "ERR_INVALID_URL"]);
+
+function errorCode(error: unknown): string | undefined {
+  const cause = (error as { cause?: { code?: unknown } })?.cause;
+  return typeof cause?.code === "string" ? cause.code : undefined;
+}
+
 /**
- * Starts the bot's routine. Grok Bot answers 200 when it accepted the run,
- * not when the run is finished. The result comes back later through complete_task.
+ * Starts the bot's routine. The body has the task id and title only: the bot reads the
+ * instructions with get_task and its own token, so they never travel in the webhook.
  */
 export async function triggerRoutine(
   bot: BotConfig,
@@ -20,35 +30,48 @@ export async function triggerRoutine(
   fetchImpl: FetchLike = fetch,
 ): Promise<WebhookOutcome> {
   if (!bot.webhookUrl || !bot.webhookKey) {
-    return {
-      ok: false,
-      error: "This bot has no routine webhook. It will see the task on its next my_tasks call.",
-    };
+    return { delivery: "failed", error: "This bot has no routine webhook." };
   }
   const body = {
     task_id: task.id,
     title: task.title,
     mission: task.mission,
-    instructions: task.instructions,
     how_to_answer:
-      "Use the grokbot-crew MCP tools: report_progress while you work, complete_task when you finish.",
+      "Call get_task with this task_id on the grokbot-crew MCP server, then report_progress while you work and complete_task when you finish.",
   };
   try {
     const response = await fetchImpl(bot.webhookUrl, {
       method: "POST",
       headers: { Authorization: `Bearer ${bot.webhookKey}`, "Content-Type": "application/json" },
       body: JSON.stringify(body),
+      redirect: "manual",
       signal: AbortSignal.timeout(timeoutMs),
     });
-    if (response.status === 200) return { ok: true };
-    return { ok: false, error: `Grok Bot answered HTTP ${response.status}, so no run started.` };
+    if (response.status === 200) return { delivery: "sent" };
+    if (response.status >= 300 && response.status < 400) {
+      return {
+        delivery: "failed",
+        error: `The webhook answered with a redirect (HTTP ${response.status}). Not followed.`,
+      };
+    }
+    return {
+      delivery: "failed",
+      error: `Grok Bot answered HTTP ${response.status}, so no run started.`,
+    };
   } catch (error) {
     if (error instanceof Error && error.name === "TimeoutError") {
       return {
-        ok: false,
-        error: "Grok Bot did not answer in time. The run may or may not have started.",
+        delivery: "uncertain",
+        error: "Grok Bot did not answer in time. The run may have started.",
       };
     }
-    return { ok: false, error: "Could not reach the webhook URL." };
+    const code = errorCode(error);
+    if (code && NOT_SENT_CODES.has(code)) {
+      return { delivery: "failed", error: `Could not reach the webhook (${code}).` };
+    }
+    return {
+      delivery: "uncertain",
+      error: "The connection broke before Grok Bot answered. The run may have started.",
+    };
   }
 }

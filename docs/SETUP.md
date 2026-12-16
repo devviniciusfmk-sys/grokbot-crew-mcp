@@ -55,5 +55,5 @@ claude mcp add --transport http grokbot-crew https://crew.example.com/mcp \
   --header "Authorization: Bearer $GROKBOT_CREW_ADMIN_TOKEN"
 ```
 
-Start read-only. Ask "list my bots". When that works, set `GROKBOT_CREW_ALLOW_DISPATCH=1`
-and restart.
+Start read-only. Ask "list my bots". When that works, copy one of the files in `examples/`
+to `grokbot-crew.config.json` and restart. See [CONFIGURATION.md](CONFIGURATION.md).

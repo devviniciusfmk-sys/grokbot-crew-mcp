@@ -2,7 +2,7 @@ import { once } from "node:events";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
-import type { Config } from "../../src/config.js";
+import { type Config, PROFILES } from "../../src/config.js";
 import { createHttpServer } from "../../src/http.js";
 import { TaskStore } from "../../src/store.js";
 
@@ -19,12 +19,17 @@ export interface WebhookCall {
 /** Stands in for Grok Bot's routine webhook. Answers with the status you set. */
 export async function startFakeWebhook() {
   const calls: WebhookCall[] = [];
-  const state = { status: 200 };
+  const state = { status: 200, delayMs: 0, location: undefined as string | undefined };
   const server = createServer(async (req, res) => {
     let raw = "";
     for await (const chunk of req) raw += chunk;
     calls.push({ authorization: req.headers.authorization, body: JSON.parse(raw) });
-    res.writeHead(state.status, { "Content-Type": "application/json" });
+    if (state.delayMs) await new Promise((r) => setTimeout(r, state.delayMs));
+    if (res.destroyed) return;
+    res.writeHead(state.status, {
+      "Content-Type": "application/json",
+      ...(state.location ? { Location: state.location } : {}),
+    });
     res.end(JSON.stringify({ accepted: state.status === 200 }));
   });
   server.listen(0, "127.0.0.1");
@@ -40,6 +45,7 @@ export async function startFakeWebhook() {
 
 export interface Board {
   url: string;
+  config: Config;
   store: TaskStore;
   auditLines: string[];
   webhook: Awaited<ReturnType<typeof startFakeWebhook>>;
@@ -55,12 +61,19 @@ export async function startBoard(overrides: Partial<Config> = {}): Promise<Board
     dbPath: ":memory:",
     adminToken: ADMIN,
     bots: [
-      { name: "vagas", token: VAGAS, webhookUrl: webhook.url, webhookKey: WEBHOOK_KEY },
-      { name: "qa", token: QA },
+      {
+        name: "vagas",
+        token: VAGAS,
+        webhookUrl: webhook.url,
+        webhookKey: WEBHOOK_KEY,
+        dispatch: true,
+      },
+      { name: "qa", token: QA, dispatch: true },
     ],
-    allowDispatch: true,
+    profile: "full",
+    tools: new Set(PROFILES.full),
     dailyDispatchLimit: 20,
-    webhookTimeoutMs: 2000,
+    webhookTimeoutMs: 500,
     ...overrides,
   };
   const store = new TaskStore(":memory:");
@@ -82,6 +95,7 @@ export async function startBoard(overrides: Partial<Config> = {}): Promise<Board
 
   return {
     url,
+    config,
     store,
     auditLines,
     webhook,

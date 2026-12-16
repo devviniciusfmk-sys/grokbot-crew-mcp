@@ -1,4 +1,5 @@
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
+import { PROFILES } from "../src/config.js";
 import {
   ADMIN,
   type Board,
@@ -21,14 +22,14 @@ const job = {
 
 describe("read-only mode", () => {
   test("hides dispatch and cancel when the flag is off", async () => {
-    board = await startBoard({ allowDispatch: false });
+    board = await startBoard({ profile: "readonly", tools: new Set(PROFILES.readonly) });
     const admin = await board.connect(ADMIN);
     const names = (await admin.listTools()).tools.map((t) => t.name).sort();
     expect(names).toEqual(["get_task", "list_bots", "list_tasks", "wait_for_task"]);
   });
 
   test("read tools say they are read-only", async () => {
-    board = await startBoard({ allowDispatch: false });
+    board = await startBoard({ profile: "readonly", tools: new Set(PROFILES.readonly) });
     const admin = await board.connect(ADMIN);
     for (const tool of (await admin.listTools()).tools) {
       expect(tool.annotations?.readOnlyHint, tool.name).toBe(true);
@@ -39,9 +40,19 @@ describe("read-only mode", () => {
     board = await startBoard();
     const admin = await board.connect(ADMIN);
     const data = jsonOf(await admin.callTool({ name: "list_bots", arguments: {} }));
+    expect(data.profile).toBe("full");
     expect(data.bots).toEqual([
-      { name: "vagas", hasWebhook: true, tasks: expect.objectContaining({ queued: 0, done: 0 }) },
-      { name: "qa", hasWebhook: false, tasks: expect.objectContaining({ queued: 0 }) },
+      expect.objectContaining({
+        name: "vagas",
+        hasWebhook: true,
+        dispatch: true,
+        dailyLimit: "global",
+      }),
+      expect.objectContaining({
+        name: "qa",
+        hasWebhook: false,
+        tasks: expect.objectContaining({ queued: 0 }),
+      }),
     ]);
     expect(data.dailyLimit).toBe(20);
   });
@@ -79,6 +90,9 @@ describe("dispatch_task", () => {
     );
     expect(again.alreadyDispatched).toBe(true);
     expect(again.task.id).toBe(first.task.id);
+    expect(Object.keys(again.task).sort()).toEqual(
+      ["bot", "delivery", "dispatchedAt", "id", "status"].sort(),
+    );
     expect(board.webhook.calls).toHaveLength(1);
   });
 
@@ -160,6 +174,11 @@ describe("cancel and wait", () => {
       }),
     );
     expect(cancelled.task.status).toBe("cancelled");
+    expect(Object.keys(cancelled.task).sort()).toEqual(
+      ["bot", "delivery", "dispatchedAt", "id", "status"].sort(),
+    );
+    const twice = jsonOf(await admin.callTool({ name: "cancel_task", arguments: { id: task.id } }));
+    expect(Object.keys(twice.task)).not.toContain("instructions");
 
     const bot = await board.connect(VAGAS);
     const late = await bot.callTool({
@@ -218,4 +237,125 @@ test("audit lines never carry instructions, results or keys", async () => {
   for (const forbidden of [job.instructions, "secret result", WEBHOOK_KEY, VAGAS, ADMIN]) {
     expect(log).not.toContain(forbidden);
   }
+});
+
+describe("config switches", () => {
+  test("a tool turned off in config is not listed", async () => {
+    const tools = new Set(PROFILES.full);
+    tools.delete("cancel_task");
+    board = await startBoard({ tools });
+    const admin = await board.connect(ADMIN);
+    const names = (await admin.listTools()).tools.map((t) => t.name);
+    expect(names).not.toContain("cancel_task");
+    expect(names).toContain("dispatch_many");
+  });
+
+  test("unlimited never blocks", async () => {
+    board = await startBoard({ dailyDispatchLimit: "unlimited" });
+    const admin = await board.connect(ADMIN);
+    for (let i = 0; i < 25; i++) {
+      expect(isError(await admin.callTool({ name: "dispatch_task", arguments: job }))).toBe(false);
+    }
+    expect(board.webhook.calls).toHaveLength(25);
+  });
+
+  test("a per-bot limit stops that bot only", async () => {
+    board = await startBoard();
+    const vagas = board.config.bots.find((b) => b.name === "vagas");
+    if (vagas) vagas.dailyLimit = 1;
+    const admin = await board.connect(ADMIN);
+    await admin.callTool({ name: "dispatch_task", arguments: job });
+    const blocked = await admin.callTool({ name: "dispatch_task", arguments: job });
+    expect(textOf(blocked)).toMatch(/for bot "vagas"/);
+  });
+
+  test("a bot with dispatch off is refused", async () => {
+    board = await startBoard();
+    const qa = board.config.bots.find((b) => b.name === "qa");
+    if (qa) qa.dispatch = false;
+    const admin = await board.connect(ADMIN);
+    const result = await admin.callTool({
+      name: "dispatch_task",
+      arguments: { ...job, bot: "qa" },
+    });
+    expect(textOf(result)).toMatch(/off in the config/);
+    expect(board.store.list()).toHaveLength(0);
+  });
+});
+
+describe("dispatch_many", () => {
+  test("sends one task per bot in parallel and reports each", async () => {
+    board = await startBoard();
+    const admin = await board.connect(ADMIN);
+    const data = jsonOf(
+      await admin.callTool({
+        name: "dispatch_many",
+        arguments: {
+          bots: ["vagas", "qa", "vagas"],
+          title: job.title,
+          instructions: job.instructions,
+          clientKey: "wk",
+        },
+      }),
+    );
+    expect(data.results.map((r: { bot: string }) => r.bot)).toEqual(["vagas", "qa"]);
+    expect(data.results[0].task.status).toBe("dispatched");
+    expect(data.results[1].webhook).toBe("none");
+    expect(board.store.list()).toHaveLength(2);
+
+    await admin.callTool({
+      name: "dispatch_many",
+      arguments: {
+        bots: ["vagas", "qa"],
+        title: job.title,
+        instructions: job.instructions,
+        clientKey: "wk",
+      },
+    });
+    expect(board.store.list()).toHaveLength(2);
+    expect(board.webhook.calls).toHaveLength(1);
+  });
+
+  test("one failing bot does not stop the others", async () => {
+    board = await startBoard();
+    const qa = board.config.bots.find((b) => b.name === "qa");
+    if (qa) qa.dispatch = false;
+    const admin = await board.connect(ADMIN);
+    const data = jsonOf(
+      await admin.callTool({
+        name: "dispatch_many",
+        arguments: { bots: ["qa", "vagas"], title: job.title, instructions: "x" },
+      }),
+    );
+    expect(data.results[0].error).toMatch(/off in the config/);
+    expect(data.results[1].task.status).toBe("dispatched");
+  });
+
+  test("an unexpected error shows a plain message, never the outside text", async () => {
+    board = await startBoard();
+    board.store.reserveDispatch = () => {
+      throw new Error("MARKER-outside-text-42");
+    };
+    const written: string[] = [];
+    const spy = vi.spyOn(process.stderr, "write").mockImplementation((chunk) => {
+      written.push(String(chunk));
+      return true;
+    });
+    try {
+      const admin = await board.connect(ADMIN);
+      const raw = await admin.callTool({
+        name: "dispatch_many",
+        arguments: { bots: ["vagas"], title: job.title, instructions: "x" },
+      });
+      expect(textOf(raw)).not.toContain("MARKER");
+      expect(jsonOf(raw).results[0].error).toBe(
+        "Something went wrong on the server. Check its logs.",
+      );
+    } finally {
+      spy.mockRestore();
+    }
+    expect(written.join("")).toContain("tool error: Error");
+    expect(written.join("")).not.toContain("MARKER");
+    expect(board.auditLines.join("")).not.toContain("MARKER");
+  });
 });

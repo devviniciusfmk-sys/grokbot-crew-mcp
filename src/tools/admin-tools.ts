@@ -1,10 +1,9 @@
-import { randomUUID } from "node:crypto";
 import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import { audit } from "../audit.js";
+import { dispatchToBot, findBot, summary } from "../dispatch.js";
 import { ok, safely, ToolError } from "../results.js";
 import { OPEN_STATUSES, TASK_STATUSES, type Task } from "../store.js";
-import { triggerRoutine } from "../webhook.js";
 import { BOT_DATA_NOTE, type ToolContext } from "./context.js";
 
 const MAX_WAIT_SECONDS = 600;
@@ -27,8 +26,11 @@ function withNotes(ctx: ToolContext, task: Task) {
   return { note: BOT_DATA_NOTE, task, notes: ctx.store.notes(task.id) };
 }
 
-/** Orchestrator side, read-only: always on for the admin token. */
-export function registerAdminReadTools(server: McpServer, ctx: ToolContext) {
+/** Lets register functions skip tools the config turned off. */
+export type ToolRegistrar = Pick<McpServer, "registerTool">;
+
+/** Orchestrator side, read-only. On in every profile unless the config file turns one off. */
+export function registerAdminReadTools(server: ToolRegistrar, ctx: ToolContext) {
   const { store, config } = ctx;
 
   server.registerTool(
@@ -41,12 +43,16 @@ export function registerAdminReadTools(server: McpServer, ctx: ToolContext) {
     },
     safely(() =>
       ok({
-        dispatchEnabled: config.allowDispatch,
+        profile: config.profile,
+        tools: [...config.tools],
         dispatchesToday: store.dispatchesToday(),
         dailyLimit: config.dailyDispatchLimit,
         bots: config.bots.map((bot) => ({
           name: bot.name,
           hasWebhook: Boolean(bot.webhookUrl),
+          dispatch: bot.dispatch,
+          dailyLimit: bot.dailyLimit ?? "global",
+          dispatchesToday: store.dispatchesToday(bot.name),
           tasks: store.countByStatus(bot.name),
         })),
       }),
@@ -109,9 +115,42 @@ export function registerAdminReadTools(server: McpServer, ctx: ToolContext) {
   );
 }
 
-/** Orchestrator side, writes: only registered with GROKBOT_CREW_ALLOW_DISPATCH=1. */
-export function registerAdminWriteTools(server: McpServer, ctx: ToolContext) {
-  const { store, config } = ctx;
+const dispatchFields = {
+  title: z.string().min(3).max(120),
+  instructions: z.string().min(1).max(8000),
+  mission: z
+    .string()
+    .regex(/^M-\d{3}[a-z0-9-]*$/)
+    .optional()
+    .describe("Mission id, like M-016-vagas-semana."),
+};
+
+/** Our own messages go back as they are. Anything else may carry outside text: name only, in the log. */
+function failureText(reason: unknown): string {
+  if (reason instanceof ToolError) return reason.message;
+  process.stderr.write(`tool error: ${reason instanceof Error ? reason.name : "unknown"}\n`);
+  return "Something went wrong on the server. Check its logs.";
+}
+
+function describeResult(result: Awaited<ReturnType<typeof dispatchToBot>>) {
+  const task = summary(result.task);
+  if (result.kind === "already_dispatched") {
+    return { alreadyDispatched: true, clientKey: result.clientKey, task };
+  }
+  if (result.kind === "queued_no_webhook") {
+    return {
+      webhook: "none",
+      message: "Task queued. The bot sees it on its next my_tasks call.",
+      clientKey: result.clientKey,
+      task,
+    };
+  }
+  return { clientKey: result.clientKey, task };
+}
+
+/** Orchestrator side, writes. Only the tools the profile (or the config file) turns on. */
+export function registerAdminWriteTools(server: ToolRegistrar, ctx: ToolContext) {
+  const { store } = ctx;
 
   server.registerTool(
     "dispatch_task",
@@ -120,17 +159,17 @@ export function registerAdminWriteTools(server: McpServer, ctx: ToolContext) {
       description:
         "Creates a task for a Grok Bot and starts its routine through the webhook. Each call uses the user's Grok plan, " +
         "so confirm with the user first. Reuse clientKey when retrying: the same key never creates a second task " +
-        "and never calls the webhook twice after a success.",
+        "and never sends again after a success. A failed send can be retried, and each try counts toward the daily limit.",
       inputSchema: z.object({
         bot: z.string().min(1),
-        title: z.string().min(3).max(120),
-        instructions: z.string().min(1).max(8000),
-        mission: z
-          .string()
-          .regex(/^M-\d{3}[a-z0-9-]*$/)
-          .optional()
-          .describe("Mission id, like M-016-vagas-semana."),
+        ...dispatchFields,
         clientKey: z.string().min(1).max(128).optional(),
+        confirmResend: z
+          .boolean()
+          .optional()
+          .describe(
+            "Only after an uncertain send, and only if the user agrees: the bot may run twice.",
+          ),
       }),
       annotations: {
         title: "Dispatch task to a bot",
@@ -140,63 +179,48 @@ export function registerAdminWriteTools(server: McpServer, ctx: ToolContext) {
         openWorldHint: true,
       },
     },
-    safely(async ({ bot: botName, title, instructions, mission, clientKey }) => {
-      const bot = config.bots.find((item) => item.name === botName.trim().toLowerCase());
-      if (!bot) {
-        throw new ToolError(
-          `Unknown bot "${botName}". Known: ${config.bots.map((b) => b.name).join(", ")}.`,
-        );
-      }
-      const key = clientKey ?? `mcp-${randomUUID()}`;
-      const { task, created } = store.create({
-        bot: bot.name,
-        title,
-        instructions,
-        mission,
-        clientKey: key,
-      });
-      if (task.bot !== bot.name) {
-        throw new ToolError(
-          `clientKey ${key} already belongs to task ${task.id} of bot ${task.bot}.`,
-        );
-      }
-      if (!created && task.dispatchedAt && !task.dispatchError) {
-        return ok({ alreadyDispatched: true, task });
-      }
-      if (!bot.webhookUrl) {
-        audit(ctx.audit, "task.created", { task: task.id, bot: bot.name, webhook: false });
-        return ok({
-          webhook: "none",
-          message: "Task queued. The bot sees it on its next my_tasks call.",
-          task,
-        });
-      }
-      if (store.dispatchesToday() >= config.dailyDispatchLimit) {
-        audit(ctx.audit, "task.dispatch_blocked", {
-          task: task.id,
-          bot: bot.name,
-          reason: "daily_limit",
-        });
-        throw new ToolError(
-          `Daily limit of ${config.dailyDispatchLimit} dispatches reached. Task ${task.id} stays queued; ask the user before raising GROKBOT_CREW_DAILY_LIMIT.`,
-        );
-      }
-      const outcome = await triggerRoutine(bot, task, config.webhookTimeoutMs, ctx.fetch);
-      const updated = store.markDispatched(
-        task.id,
-        outcome.ok ? null : (outcome.error ?? "failed"),
+    safely(async ({ bot, ...input }) =>
+      ok(describeResult(await dispatchToBot(ctx, findBot(ctx, bot), input))),
+    ),
+  );
+
+  server.registerTool(
+    "dispatch_many",
+    {
+      title: "Dispatch one task to many bots",
+      description:
+        "Sends the same task to several bots at once, in parallel. Each bot gets its own task id. " +
+        "Uses one routine run per bot. Retrying with the same clientKey skips bots that already got it.",
+      inputSchema: z.object({
+        bots: z.array(z.string().min(1)).min(1).max(20),
+        ...dispatchFields,
+        clientKey: z.string().min(1).max(100).optional(),
+      }),
+      annotations: {
+        title: "Dispatch one task to many bots",
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: true,
+      },
+    },
+    safely(async ({ bots, clientKey, ...input }) => {
+      const targets = [...new Set(bots.map((name) => findBot(ctx, name)))];
+      const base = clientKey ?? `mcp-${Date.now().toString(36)}`;
+      const results = await Promise.allSettled(
+        targets.map((bot) =>
+          dispatchToBot(ctx, bot, { ...input, clientKey: `${base}:${bot.name}` }),
+        ),
       );
-      audit(ctx.audit, "task.dispatched", {
-        task: task.id,
-        bot: bot.name,
-        outcome: outcome.ok ? "ok" : "error",
+      return ok({
+        clientKey: base,
+        results: results.map((result, index) => ({
+          bot: targets[index]?.name,
+          ...(result.status === "fulfilled"
+            ? describeResult(result.value)
+            : { error: failureText(result.reason) }),
+        })),
       });
-      if (!outcome.ok) {
-        throw new ToolError(
-          `${outcome.error} Task ${task.id} stays queued. Retry with clientKey "${key}".`,
-        );
-      }
-      return ok({ clientKey: key, task: updated });
     }),
   );
 
@@ -217,14 +241,14 @@ export function registerAdminWriteTools(server: McpServer, ctx: ToolContext) {
     },
     safely(({ id, reason }) => {
       const task = findTask(ctx, id);
-      if (task.status === "cancelled") return ok({ task });
+      if (task.status === "cancelled") return ok({ task: summary(task) });
       if (!OPEN_STATUSES.includes(task.status)) {
         throw new ToolError(`Task ${id} is already ${task.status}.`);
       }
       if (reason) store.addNote(id, "orchestrator", reason);
       const updated = store.setStatus(id, "cancelled");
       audit(ctx.audit, "task.cancelled", { task: id, bot: task.bot });
-      return ok({ task: updated });
+      return ok({ task: summary(updated) });
     }),
   );
 }

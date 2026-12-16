@@ -8,8 +8,9 @@
 
 A small MCP server that works as a **task board for Grok Bot agents**. My orchestrator
 (Claude Code, or any MCP client) hands out work, the bots pick it up, report progress
-and send results back, all through MCP. It starts **read-only**: sending work to a bot
-needs an explicit switch and has a daily limit.
+and send results back, all through MCP. It starts **read-only**. You choose how much
+control it has: a **controlled** mode with daily limits for anyone who uses this repo, or an
+**unrestricted** mode with every tool and no cap, for your own bots.
 
 ![demo: the orchestrator dispatches a task, a simulated bot reports and finishes it](docs/screenshots/demo.gif)
 
@@ -85,12 +86,13 @@ gets orchestrator tools, a bot gets bot tools for its own tasks. More in
 | `get_task`      | One task with its progress notes and result                      |
 | `wait_for_task` | Waits until a task is done, failed or cancelled (or the timeout) |
 
-**Orchestrator, only with `GROKBOT_CREW_ALLOW_DISPATCH=1`**
+**Orchestrator, writes (profile `standard` or `full`, see [Configuration](#configuration))**
 
-| Tool            | What it does                                                                   |
-| --------------- | ------------------------------------------------------------------------------ |
-| `dispatch_task` | Saves a task and starts the bot's routine. Same `clientKey` never runs twice   |
-| `cancel_task`   | Closes an open task. The bot is told on its next call (Grok's run keeps going) |
+| Tool            | What it does                                                                                       |
+| --------------- | -------------------------------------------------------------------------------------------------- |
+| `dispatch_many` | Same task to several bots at once, in parallel, one task id per bot                                |
+| `dispatch_task` | Saves a task and starts the bot's routine. After a success, the same `clientKey` never sends again |
+| `cancel_task`   | Closes an open task. The bot is told on its next call (Grok's run keeps going)                     |
 
 **Bot side (each bot only sees its own tasks)**
 
@@ -102,6 +104,24 @@ gets orchestrator tools, a bot gets bot tools for its own tasks. More in
 | `complete_task`   | Finishes with `done` or `failed` and a result |
 
 A bot without a webhook still works: it calls `my_tasks` on a schedule routine and pulls.
+
+## Configuration
+
+Secrets stay in `.env`. The rules go in `grokbot-crew.config.json`:
+
+```json
+{ "profile": "full", "dailyLimit": "unlimited" }
+```
+
+| Mode             | Profile    | Daily limit               | For                          |
+| ---------------- | ---------- | ------------------------- | ---------------------------- |
+| Read-only        | `readonly` | n/a (default, no file)    | trying it safely             |
+| **Controlled**   | `standard` | 20, plus per-bot limits   | anyone who uses this repo    |
+| **Unrestricted** | `full`     | `"unlimited"`, on purpose | your own bots, your own bill |
+
+You can also turn single tools on or off and stop dispatch to one bot. Bad values stop the
+server at startup with a message that names the field. All of it in
+[docs/CONFIGURATION.md](docs/CONFIGURATION.md); ready files in [examples/](examples/).
 
 ## Run it
 
@@ -120,7 +140,7 @@ To run the real server:
 cp .env.example .env          # fill the tokens: openssl rand -hex 32
 npm run build
 node --env-file=.env dist/index.js
-# grokbot-crew-mcp 0.1.0 on http://127.0.0.1:8787/mcp (2 bots, dispatch off)
+# grokbot-crew-mcp 0.2.0 on http://127.0.0.1:8787/mcp (2 bots, profile readonly, daily limit 20)
 ```
 
 It listens on `127.0.0.1` by default. Grok Bot runs in xAI's cloud, so to reach it you put
@@ -144,23 +164,29 @@ What the orchestrator sends and gets back (real output from a local run, trimmed
   "instructions": "Remote junior fullstack roles open to Brazil. Official ATS pages only.",
   "mission": "M-016-vagas", "clientKey": "vagas-2026-12-16" }
 
-// answer
+// answer: a short summary, never the instructions back
 { "clientKey": "vagas-2026-12-16",
   "task": { "id": "t_6cda59556b04", "bot": "vagas", "status": "dispatched",
-            "dispatchedAt": "2026-12-16T19:52:49.274Z", "dispatchError": null } }
+            "delivery": "sent", "dispatchedAt": "2026-12-16T19:52:49.274Z" } }
 ```
 
-The webhook body the bot's routine receives:
+The webhook body the bot's routine receives. The instructions are not in it: the bot reads
+them with `get_task` and its own token, so they never travel through the webhook.
 
 ```json
 {
   "task_id": "t_6cda59556b04",
   "title": "Find junior roles this week",
   "mission": "M-016-vagas",
-  "instructions": "Remote junior fullstack roles open to Brazil. Official ATS pages only.",
-  "how_to_answer": "Use the grokbot-crew MCP tools: report_progress while you work, complete_task when you finish."
+  "how_to_answer": "Call get_task with this task_id on the grokbot-crew MCP server, then report_progress while you work and complete_task when you finish."
 }
 ```
+
+**Retries.** Limits and duplicates are checked in one database transaction before the webhook
+call, so two calls at the same time can't both send. Every try counts toward the daily limit.
+A clear "no" from Grok (any status but 200, or a redirect, which is never followed) keeps the
+task queued for a retry. No clear answer (a timeout) marks it **uncertain**: the run may have
+started, so a retry is refused until you check, or repeat with `confirmResend: true`.
 
 After the bot calls `report_progress` and `complete_task`, `get_task` returns:
 
@@ -184,10 +210,13 @@ src/
   tools/              admin-tools.ts, bot-tools.ts
   store.ts            node:sqlite (tasks, notes)
   webhook.ts          calls the routine webhook
-  config.ts auth.ts audit.ts results.ts
-tests/                39 tests, real HTTP + fake webhook
+  dispatch.ts         limits, retry key, one dispatch
+  config.ts           env + config file, profiles
+  auth.ts audit.ts results.ts
+tests/                67 tests, real HTTP + fake webhook
 scripts/demo.ts       the local demo
-docs/                 ARCHITECTURE, DECISIONS, SETUP, screenshots
+docs/                 ARCHITECTURE, CONFIGURATION, DECISIONS, SETUP, screenshots
+examples/             controlled and unrestricted config files
 ```
 
 ## Tests
@@ -196,11 +225,13 @@ docs/                 ARCHITECTURE, DECISIONS, SETUP, screenshots
 npm test
 ```
 
-39 tests. They start the real HTTP server on a random port, connect real MCP clients with
+67 tests. They start the real HTTP server on a random port, connect real MCP clients with
 the admin and bot tokens, and point the webhook at a fake routine endpoint that records
-each call. They cover the read-only mode, retries with the same key, a failing webhook,
-the daily limit, bots that try to touch another bot's task, the 401s, an old (2025-era)
-MCP client, and that the audit log never holds instructions, results or keys.
+each call. They cover the profiles and config file, the same key sent twice at the same
+time, two tasks racing for the last slot of the day, a failing, slow or redirecting webhook,
+a cancelled task that must not go out again, bots that try to touch another bot's task, the
+401s, an old (2025-era) MCP client, an old database, and that logs never hold instructions,
+results or keys.
 
 ![tests](docs/screenshots/tests.png)
 
@@ -209,8 +240,8 @@ from xAI's docs. That check is the first item of the roadmap.
 
 ## Security
 
-- Read-only until `GROKBOT_CREW_ALLOW_DISPATCH=1`, and a daily cap on routine runs
-  (`GROKBOT_CREW_DAILY_LIMIT`, 20 by default), so a looping model can't burn the plan.
+- Read-only by default. A daily cap on routine runs (20) unless you write `"unlimited"` in the
+  config, and then the server warns at every start.
 - One token per bot and one for the admin, 24+ characters, all different. Compared in
   constant time.
 - A bot can't see or change another bot's task. It gets the same "not found" either way.
@@ -229,9 +260,14 @@ webhooks in and MCP out. That changed the design from "a client for Grok" into "
 both sides talk to". My decisions and their costs are in
 [docs/DECISIONS.md](docs/DECISIONS.md).
 
-I work with AI coding agents. Claude Code wrote most of the code from my design and rules
-in [AGENTS.md](AGENTS.md). A model from another company reviews it before I merge, and I
-check every change myself.
+I work with AI coding agents. Claude Code wrote the code from my design, the rules in
+[AGENTS.md](AGENTS.md) and the decisions in [docs/DECISIONS.md](docs/DECISIONS.md).
+
+To be honest about the order: the first 17 commits went straight to `main` the same day,
+without a pull request. The review came after the push. Three agents from other companies
+(Grok for QA and for the human-style review, Codex for code volume) checked it and sent
+back 12 fixes. The worst was the daily limit: with a limit of 2, the QA got 3 webhook calls.
+Those fixes came in through a pull request, and since then every change does.
 
 ## Roadmap
 
@@ -239,6 +275,10 @@ check every change myself.
 - `docker compose` file with Caddy for the HTTPS part.
 - Rate limit for failed token attempts.
 - MCP elicitation: ask the user to confirm inside the client before `dispatch_task`.
+
+## Contact
+
+Vinicius Fernandes · vinicius@ambern.dev · issues and pull requests are welcome.
 
 ## License
 

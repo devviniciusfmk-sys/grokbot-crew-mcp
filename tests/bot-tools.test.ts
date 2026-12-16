@@ -112,3 +112,20 @@ test("rejects a malformed task id before touching the store", async () => {
   const result = await bot.callTool({ name: "get_task", arguments: { id: "../../etc" } });
   expect(isError(result)).toBe(true);
 });
+
+test("a bot can't add a note to another bot's task", async () => {
+  const { qaTask } = await seed();
+  const bot = await board.connect(VAGAS);
+  const result = await bot.callTool({
+    name: "report_progress",
+    arguments: { id: qaTask.id, note: "hi" },
+  });
+  const missing = await bot.callTool({
+    name: "report_progress",
+    arguments: { id: "t_000000000000", note: "hi" },
+  });
+  expect(textOf(result)).toBe(`No task ${qaTask.id} for you.`);
+  expect(textOf(missing)).toBe("No task t_000000000000 for you.");
+  expect(board.store.notes(qaTask.id)).toEqual([]);
+  expect(board.store.get(qaTask.id)?.status).toBe("queued");
+});

@@ -4,3 +4,4 @@ coverage/
 *.log
 .env
 data/
+grokbot-crew.config.json

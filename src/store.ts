@@ -28,8 +28,22 @@ export interface Task {
   updatedAt: string;
   dispatchedAt: string | null;
   dispatchError: string | null;
+  /** null: never sent. sending: a webhook call is running. sent: Grok accepted it.
+   * failed: Grok said no, safe to retry. uncertain: no clear answer, it may have started. */
+  delivery: Delivery | null;
   result: string | null;
 }
+
+export type Delivery = "sending" | "sent" | "failed" | "uncertain";
+
+/** Why a dispatch can't go out now. */
+export type ReserveBlock =
+  | { reason: "closed"; status: TaskStatus }
+  | { reason: "already_sent" }
+  | { reason: "in_flight" }
+  | { reason: "uncertain" }
+  | { reason: "global_limit"; limit: number }
+  | { reason: "bot_limit"; limit: number };
 
 export interface Note {
   at: string;
@@ -57,6 +71,7 @@ interface TaskRow {
   updated_at: string;
   dispatched_at: string | null;
   dispatch_error: string | null;
+  delivery: Delivery | null;
   result: string | null;
 }
 
@@ -83,6 +98,12 @@ CREATE TABLE IF NOT EXISTS notes (
   text TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS notes_task ON notes (task_id);
+CREATE TABLE IF NOT EXISTS attempts (
+  task_id TEXT NOT NULL REFERENCES tasks (id),
+  bot TEXT NOT NULL,
+  at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS attempts_at ON attempts (at);
 `;
 
 function toTask(row: TaskRow): Task {
@@ -98,6 +119,7 @@ function toTask(row: TaskRow): Task {
     updatedAt: row.updated_at,
     dispatchedAt: row.dispatched_at,
     dispatchError: row.dispatch_error,
+    delivery: row.delivery,
     result: row.result,
   };
 }
@@ -113,6 +135,21 @@ export class TaskStore {
     this.db = new DatabaseSync(path);
     this.db.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;");
     this.db.exec(SCHEMA);
+    this.migrate();
+  }
+
+  /**
+   * 0.1.0 databases have no delivery column. A task 0.1.0 already sent has dispatched_at,
+   * so it becomes "sent" and can never go out a second time.
+   */
+  private migrate() {
+    const columns = this.db.prepare("PRAGMA table_info(tasks)").all() as unknown as {
+      name: string;
+    }[];
+    if (!columns.some((column) => column.name === "delivery")) {
+      this.db.exec(`ALTER TABLE tasks ADD COLUMN delivery TEXT;
+        UPDATE tasks SET delivery = 'sent' WHERE dispatched_at IS NOT NULL OR status = 'dispatched';`);
+    }
   }
 
   close() {
@@ -187,24 +224,81 @@ export class TaskStore {
     return counts;
   }
 
-  /** Webhook calls since midnight UTC. Failed calls count too: they may still have reached xAI. */
-  dispatchesToday(): number {
+  /** Webhook attempts since midnight UTC. Every attempt counts, failed ones too: they may have reached xAI. */
+  dispatchesToday(bot?: string): number {
     const midnight = `${this.stamp().slice(0, 10)}T00:00:00.000Z`;
-    const row = this.db
-      .prepare("SELECT COUNT(*) AS n FROM tasks WHERE dispatched_at >= ?")
-      .get(midnight) as { n: number };
+    const row = (
+      bot
+        ? this.db
+            .prepare("SELECT COUNT(*) AS n FROM attempts WHERE at >= ? AND bot = ?")
+            .get(midnight, bot)
+        : this.db.prepare("SELECT COUNT(*) AS n FROM attempts WHERE at >= ?").get(midnight)
+    ) as { n: number };
     return row.n;
   }
 
-  markDispatched(id: string, error: string | null): Task {
+  /**
+   * Checks the task and the limits and books one attempt, all in one transaction,
+   * before any webhook call. Two calls for the same task can't both get through.
+   */
+  reserveDispatch(
+    taskId: string,
+    limits: { global?: number; bot?: number },
+    options: { confirmResend?: boolean } = {},
+  ): ReserveBlock | undefined {
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const block = this.checkReserve(taskId, limits, options);
+      if (!block) {
+        const task = this.get(taskId) as Task;
+        const at = this.stamp();
+        this.db
+          .prepare("INSERT INTO attempts (task_id, bot, at) VALUES (?, ?, ?)")
+          .run(taskId, task.bot, at);
+        this.db
+          .prepare(
+            "UPDATE tasks SET delivery = 'sending', dispatch_error = NULL, updated_at = ? WHERE id = ?",
+          )
+          .run(at, taskId);
+      }
+      this.db.exec("COMMIT");
+      return block;
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  private checkReserve(
+    taskId: string,
+    limits: { global?: number; bot?: number },
+    options: { confirmResend?: boolean },
+  ): ReserveBlock | undefined {
+    const task = this.get(taskId) as Task;
+    if (!OPEN_STATUSES.includes(task.status)) return { reason: "closed", status: task.status };
+    if (task.status !== "queued" || task.delivery === "sent") return { reason: "already_sent" };
+    if (task.delivery === "sending") return { reason: "in_flight" };
+    if (task.delivery === "uncertain" && !options.confirmResend) return { reason: "uncertain" };
+    if (limits.global !== undefined && this.dispatchesToday() >= limits.global) {
+      return { reason: "global_limit", limit: limits.global };
+    }
+    if (limits.bot !== undefined && this.dispatchesToday(task.bot) >= limits.bot) {
+      return { reason: "bot_limit", limit: limits.bot };
+    }
+    return undefined;
+  }
+
+  /** Records how the webhook call ended. Only a queued task moves to dispatched. */
+  finishDispatch(id: string, delivery: Exclude<Delivery, "sending">, error: string | null): Task {
     const at = this.stamp();
-    const status = error ? "queued" : "dispatched";
     this.db
       .prepare(
-        `UPDATE tasks SET status = CASE WHEN status = 'queued' THEN ? ELSE status END,
-         dispatched_at = ?, dispatch_error = ?, updated_at = ? WHERE id = ?`,
+        `UPDATE tasks SET delivery = ?, dispatch_error = ?, updated_at = ?,
+         dispatched_at = CASE WHEN ? = 'sent' THEN ? ELSE dispatched_at END,
+         status = CASE WHEN ? = 'sent' AND status = 'queued' THEN 'dispatched' ELSE status END
+         WHERE id = ?`,
       )
-      .run(status, at, error, at, id);
+      .run(delivery, error, at, delivery, at, delivery, id);
     return this.get(id) as Task;
   }
 
