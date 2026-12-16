@@ -28,7 +28,7 @@ officially, is two doors:
 1. A **routine webhook**: an HTTPS POST with a bearer key starts one of the bot's routines.
    It answers `200` when the run was accepted, not when it is finished.
 2. **Custom MCP servers**: a bot can call tools on an MCP server you host (Streamable HTTP,
-   bearer token in a custom header).
+   a bearer token in a custom header, or OAuth 2.1 with PKCE).
 
 So this server joins the two. The orchestrator calls `dispatch_task`, which saves the task
 and fires the routine webhook. The bot then talks back to the same server through MCP:
@@ -140,12 +140,18 @@ To run the real server:
 cp .env.example .env          # fill the tokens: openssl rand -hex 32
 npm run build
 node --env-file=.env dist/index.js
-# grokbot-crew-mcp 0.2.0 on http://127.0.0.1:8787/mcp (2 bots, profile readonly, daily limit 20)
+# grokbot-crew-mcp 0.3.0 on http://127.0.0.1:8787/mcp (2 bots, profile readonly, daily limit 20)
 ```
 
 It listens on `127.0.0.1` by default. Grok Bot runs in xAI's cloud, so to reach it you put
 the server behind HTTPS (I use Caddy on a VPS). Step by step, including how to connect
 Claude Code and the bots: [docs/SETUP.md](docs/SETUP.md).
+
+Grok Bot can also connect with a sign-in page instead of a token (OAuth, optional):
+
+![approval page](docs/screenshots/oauth-approval.png)
+
+How to turn it on and what to type in Grok's form: [docs/SETUP.md](docs/SETUP.md#option-a-oauth-no-token-to-copy).
 
 Connect Claude Code to it:
 
@@ -212,8 +218,10 @@ src/
   webhook.ts          calls the routine webhook
   dispatch.ts         limits, retry key, one dispatch
   config.ts           env + config file, profiles
+  oauth/              optional sign-in: server.ts, store.ts, page.ts
+  oauth-cli.ts        list and revoke sign-ins
   auth.ts audit.ts results.ts
-tests/                67 tests, real HTTP + fake webhook
+tests/                121 tests, real HTTP + fake webhook
 scripts/demo.ts       the local demo
 docs/                 ARCHITECTURE, CONFIGURATION, DECISIONS, SETUP, screenshots
 examples/             controlled and unrestricted config files
@@ -225,13 +233,15 @@ examples/             controlled and unrestricted config files
 npm test
 ```
 
-67 tests. They start the real HTTP server on a random port, connect real MCP clients with
+121 tests. They start the real HTTP server on a random port, connect real MCP clients with
 the admin and bot tokens, and point the webhook at a fake routine endpoint that records
 each call. They cover the profiles and config file, the same key sent twice at the same
 time, two tasks racing for the last slot of the day, a failing, slow or redirecting webhook,
 a cancelled task that must not go out again, bots that try to touch another bot's task, the
 401s, an old (2025-era) MCP client, an old database, and that logs never hold instructions,
-results or keys.
+results or keys. The OAuth tests run the whole sign-in, also with the official MCP SDK client,
+plus a redirect off the allow list, wrong passwords and the 15-minute lock, a reused or expired
+code, a wrong or missing PKCE, broken registrations and a replayed refresh token.
 
 ![tests](docs/screenshots/tests.png)
 
@@ -248,6 +258,7 @@ from xAI's docs. That check is the first item of the roadmap.
 - Webhook URLs must be `https` (plain `http` only on localhost).
 - What a bot writes goes back to the orchestrator marked as data, never as instructions.
 - The audit log on stderr says what happened to which task, never the text or any key.
+- Optional OAuth sign-in: PKCE only, owner password on the approval page, tokens kept as hashes.
 
 More in [SECURITY.md](SECURITY.md). Want to help? See [CONTRIBUTING.md](CONTRIBUTING.md).
 
@@ -268,6 +279,9 @@ without a pull request. The review came after the push. Three agents from other 
 (Grok for QA and for the human-style review, Codex for code volume) checked it and sent
 back 12 fixes. The worst was the daily limit: with a limit of 2, the QA got 3 webhook calls.
 Those fixes came in through a pull request, and since then every change does.
+
+OAuth came later the same day. When I tried to add the server in Grok Bot, it asked for OAuth
+credentials, and I didn't want to copy tokens by hand, so I asked for a sign-in page.
 
 ## Roadmap
 

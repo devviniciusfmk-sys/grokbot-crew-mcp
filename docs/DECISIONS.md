@@ -81,3 +81,26 @@
 - **Decision:** the body has id, title and mission only, and redirects are refused. The bot reads
   the instructions with `get_task` and its own token.
 - **Cost:** the bot needs the MCP connector set up. It needs it anyway to answer.
+
+## D-012 OAuth sign-in, with the owner password on the approval page
+
+- **Context:** when I added the URL in Grok Bot, it showed an "OAuth credentials required"
+  form and no place for a header. xAI's docs list OAuth 2.1 with PKCE as supported. I also did
+  not want to copy bot tokens by hand.
+- **Decision:** an optional OAuth 2.1 server inside the same process: discovery metadata,
+  dynamic registration, an approval page where I pick the role and type an owner password,
+  PKCE S256 only, one-hour access tokens, refresh tokens that rotate. Static tokens stay.
+- **Cost:** more security code to keep right (121 tests now). One owner password guards every
+  sign-in, and five wrong tries lock the page for 15 minutes, which an attacker could also do.
+
+## D-013 A fixed public client id, and an exact redirect allow list
+
+- **Context:** Grok's form asks for a client id instead of registering by itself. The first
+  version accepted any https redirect for that client. The Codex review showed the problem:
+  someone makes their own PKCE pair, sends me a real approval link with their redirect, I
+  approve, and the code goes to them. The password doesn't help, because I'm the one typing it.
+- **Decision:** a fixed public client (`grokbot-crew` by default, no secret, PKCE), plus an exact
+  allow list of redirect URIs that starts empty. Nothing is ever redirected to an address off the
+  list, not even an error. The first refused try shows the address so I can add it after checking.
+  `/register` is off by default.
+- **Cost:** the first connection fails once, and I restart the server after adding Grok's address.

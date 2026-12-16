@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased (0.3.0)
+
+- Optional OAuth 2.1 sign-in, so Grok Bot can connect without a pasted token: resource and
+  authorization server metadata, dynamic client registration, an approval page with role choice
+  and owner password, PKCE S256, rotating refresh tokens.
+- Fixed public client id `grokbot-crew` for clients that ask for a client id in a form.
+- Redirects only to exact addresses on `GROKBOT_CREW_OAUTH_REDIRECT_ALLOW` (empty by default).
+  `/register` only with `GROKBOT_CREW_OAUTH_ALLOW_DCR=1`.
+- `oauth-cli.js list` and `revoke` to see and end sign-ins.
+- Static bearer tokens still work.
+
 ## 0.2.0 - 2026-12-16
 
 - Config file `grokbot-crew.config.json`: profiles `readonly`, `standard`, `full`; daily limit as a

@@ -67,3 +67,26 @@ Env wins over the file, so you can change one thing on one machine without editi
 | `GROKBOT_CREW_ALLOW_DISPATCH` | old switch from 0.1.0: `1` means profile `standard` |
 
 Order: env profile, then the file, then `GROKBOT_CREW_ALLOW_DISPATCH`, then `readonly`.
+
+## OAuth sign-in (optional)
+
+Off by default. Turn it on with two env vars, and Grok Bot (or any MCP client) can connect
+with a sign-in page instead of a pasted token. The flow is in [SETUP.md](SETUP.md).
+
+| Variable                            | What it does                                                              |
+| ----------------------------------- | ------------------------------------------------------------------------- |
+| `GROKBOT_CREW_PUBLIC_URL`           | public https address, scheme and host only. Turns OAuth on                |
+| `GROKBOT_CREW_OWNER_PASSWORD`       | 16+ characters. You type it on the approval page. Turns OAuth on          |
+| `GROKBOT_CREW_OAUTH_CLIENT_ID`      | fixed public client id for forms that ask for one. Default `grokbot-crew` |
+| `GROKBOT_CREW_OAUTH_REDIRECT_ALLOW` | exact redirect URIs, comma separated. Empty: every sign-in is refused     |
+| `GROKBOT_CREW_OAUTH_ALLOW_DCR`      | `1` opens `/register` (dynamic registration). Off by default              |
+
+Only one of the two first vars set stops startup. A redirect in the allow list must be https
+(http only on localhost) with no user info, query or fragment, or startup stops. The static tokens keep working next to OAuth.
+
+See who is signed in and sign one out (same database as the server):
+
+```bash
+node --env-file=.env dist/oauth-cli.js list
+node --env-file=.env dist/oauth-cli.js revoke grokbot-crew bot:vagas
+```

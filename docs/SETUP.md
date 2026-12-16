@@ -27,10 +27,47 @@ Check: `curl https://crew.example.com/healthz` answers `{"ok":true,...}`.
 
 ## 2. Give each bot the MCP server
 
-In Grok Bot, add a custom MCP connector:
+In Grok Bot, add a custom MCP connector with the URL `https://crew.example.com/mcp`.
+There are two ways to sign in.
 
-- URL: `https://crew.example.com/mcp` (Streamable HTTP)
-- Header: `Authorization: Bearer <that bot's token>`
+### Option A: OAuth (no token to copy)
+
+Add to `.env` and restart:
+
+```
+GROKBOT_CREW_PUBLIC_URL=https://crew.example.com
+GROKBOT_CREW_OWNER_PASSWORD=<16+ characters, only you know it>
+GROKBOT_CREW_OAUTH_REDIRECT_ALLOW=
+```
+
+The allow list starts empty on purpose, so the first try is refused. I don't know Grok's
+callback address in advance, and accepting any address would let someone send me a real
+approval link that returns the code to their own site. The refused page and the log
+(`oauth_redirect_refused`) show the address Grok used, without the query. If it is really
+Grok's, put that exact address in `GROKBOT_CREW_OAUTH_REDIRECT_ALLOW`, restart and connect again.
+
+When I added the URL, Grok Bot showed a form called "OAuth credentials required". Fill it in like this:
+
+| Field                  | Value                                |
+| ---------------------- | ------------------------------------ |
+| Client ID              | `grokbot-crew`                       |
+| Client secret          | empty                                |
+| Authorization endpoint | `https://crew.example.com/authorize` |
+| Token endpoint         | `https://crew.example.com/token`     |
+| Scopes                 | empty                                |
+| Token auth method      | none (PKCE only)                     |
+
+Then "Save & connect" opens this page. Pick the bot, type the owner password and approve:
+
+![approval page](screenshots/oauth-approval.png)
+
+The bot gets a token that lasts one hour and refreshes by itself. I never see or copy it.
+Clients that register themselves (the official MCP SDK does) also need
+`GROKBOT_CREW_OAUTH_ALLOW_DCR=1`, and their callback must be on the same allow list.
+
+### Option B: a fixed token in a header
+
+If your client lets you set headers: `Authorization: Bearer <that bot's token>`.
 
 ## 3. Make a routine with a webhook trigger
 

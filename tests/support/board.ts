@@ -50,6 +50,8 @@ export interface Board {
   auditLines: string[];
   webhook: Awaited<ReturnType<typeof startFakeWebhook>>;
   connect: (token: string) => Promise<Client>;
+  /** Moves the board's clock forward (wait_for_task and OAuth expiry use it). */
+  tick: (ms: number) => void;
   close: () => Promise<void>;
 }
 
@@ -91,6 +93,8 @@ export async function startBoard(overrides: Partial<Config> = {}): Promise<Board
   http.listen(0, "127.0.0.1");
   await once(http, "listening");
   const url = `http://127.0.0.1:${(http.address() as AddressInfo).port}/mcp`;
+  // The real port is known only now. OAuth reads publicUrl on each request.
+  if (config.oauth) config.oauth.publicUrl = new URL(url).origin;
   const clients: Client[] = [];
 
   return {
@@ -99,6 +103,9 @@ export async function startBoard(overrides: Partial<Config> = {}): Promise<Board
     store,
     auditLines,
     webhook,
+    tick: (ms) => {
+      clock += ms;
+    },
     connect: async (token) => {
       const client = new Client({ name: "test", version: "1.0.0" });
       await client.connect(
