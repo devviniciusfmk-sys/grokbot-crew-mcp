@@ -2,7 +2,7 @@ import { once } from "node:events";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
-import type { Config } from "../../src/config.js";
+import { type Config, PROFILES } from "../../src/config.js";
 import { createHttpServer } from "../../src/http.js";
 import { TaskStore } from "../../src/store.js";
 
@@ -40,6 +40,7 @@ export async function startFakeWebhook() {
 
 export interface Board {
   url: string;
+  config: Config;
   store: TaskStore;
   auditLines: string[];
   webhook: Awaited<ReturnType<typeof startFakeWebhook>>;
@@ -55,10 +56,17 @@ export async function startBoard(overrides: Partial<Config> = {}): Promise<Board
     dbPath: ":memory:",
     adminToken: ADMIN,
     bots: [
-      { name: "vagas", token: VAGAS, webhookUrl: webhook.url, webhookKey: WEBHOOK_KEY },
-      { name: "qa", token: QA },
+      {
+        name: "vagas",
+        token: VAGAS,
+        webhookUrl: webhook.url,
+        webhookKey: WEBHOOK_KEY,
+        dispatch: true,
+      },
+      { name: "qa", token: QA, dispatch: true },
     ],
-    allowDispatch: true,
+    profile: "full",
+    tools: new Set(PROFILES.full),
     dailyDispatchLimit: 20,
     webhookTimeoutMs: 2000,
     ...overrides,
@@ -82,6 +90,7 @@ export async function startBoard(overrides: Partial<Config> = {}): Promise<Board
 
   return {
     url,
+    config,
     store,
     auditLines,
     webhook,

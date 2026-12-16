@@ -8,6 +8,7 @@ import { once } from "node:events";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
+import { PROFILES } from "../src/config.js";
 import { createHttpServer } from "../src/http.js";
 import { TaskStore } from "../src/store.js";
 
@@ -71,8 +72,9 @@ const board = createHttpServer({
     port: 0,
     dbPath: ":memory:",
     adminToken: ADMIN,
-    bots: [{ name: "vagas", token: BOT, webhookUrl: hookUrl, webhookKey: KEY }],
-    allowDispatch: true,
+    bots: [{ name: "vagas", token: BOT, webhookUrl: hookUrl, webhookKey: KEY, dispatch: true }],
+    profile: "full",
+    tools: new Set(PROFILES.full),
     dailyDispatchLimit: 20,
     webhookTimeoutMs: 5000,
   },
