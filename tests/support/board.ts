@@ -19,12 +19,17 @@ export interface WebhookCall {
 /** Stands in for Grok Bot's routine webhook. Answers with the status you set. */
 export async function startFakeWebhook() {
   const calls: WebhookCall[] = [];
-  const state = { status: 200 };
+  const state = { status: 200, delayMs: 0, location: undefined as string | undefined };
   const server = createServer(async (req, res) => {
     let raw = "";
     for await (const chunk of req) raw += chunk;
     calls.push({ authorization: req.headers.authorization, body: JSON.parse(raw) });
-    res.writeHead(state.status, { "Content-Type": "application/json" });
+    if (state.delayMs) await new Promise((r) => setTimeout(r, state.delayMs));
+    if (res.destroyed) return;
+    res.writeHead(state.status, {
+      "Content-Type": "application/json",
+      ...(state.location ? { Location: state.location } : {}),
+    });
     res.end(JSON.stringify({ accepted: state.status === 200 }));
   });
   server.listen(0, "127.0.0.1");
@@ -68,7 +73,7 @@ export async function startBoard(overrides: Partial<Config> = {}): Promise<Board
     profile: "full",
     tools: new Set(PROFILES.full),
     dailyDispatchLimit: 20,
-    webhookTimeoutMs: 2000,
+    webhookTimeoutMs: 500,
     ...overrides,
   };
   const store = new TaskStore(":memory:");

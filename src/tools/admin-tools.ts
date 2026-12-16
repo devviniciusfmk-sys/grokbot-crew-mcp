@@ -1,7 +1,7 @@
 import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import { audit } from "../audit.js";
-import { dispatchToBot, findBot } from "../dispatch.js";
+import { dispatchToBot, findBot, summary } from "../dispatch.js";
 import { ok, safely, ToolError } from "../results.js";
 import { OPEN_STATUSES, TASK_STATUSES, type Task } from "../store.js";
 import { BOT_DATA_NOTE, type ToolContext } from "./context.js";
@@ -126,16 +126,19 @@ const dispatchFields = {
 };
 
 function describeResult(result: Awaited<ReturnType<typeof dispatchToBot>>) {
-  if (result.kind === "already_dispatched") return { alreadyDispatched: true, task: result.task };
+  const task = summary(result.task);
+  if (result.kind === "already_dispatched") {
+    return { alreadyDispatched: true, clientKey: result.clientKey, task };
+  }
   if (result.kind === "queued_no_webhook") {
     return {
       webhook: "none",
       message: "Task queued. The bot sees it on its next my_tasks call.",
       clientKey: result.clientKey,
-      task: result.task,
+      task,
     };
   }
-  return { clientKey: result.clientKey, task: result.task };
+  return { clientKey: result.clientKey, task };
 }
 
 /** Orchestrator side, writes. Only the tools the profile (or the config file) turns on. */
@@ -149,11 +152,17 @@ export function registerAdminWriteTools(server: ToolRegistrar, ctx: ToolContext)
       description:
         "Creates a task for a Grok Bot and starts its routine through the webhook. Each call uses the user's Grok plan, " +
         "so confirm with the user first. Reuse clientKey when retrying: the same key never creates a second task " +
-        "and never calls the webhook twice after a success.",
+        "and never sends again after a success. A failed send can be retried, and each try counts toward the daily limit.",
       inputSchema: z.object({
         bot: z.string().min(1),
         ...dispatchFields,
         clientKey: z.string().min(1).max(128).optional(),
+        confirmResend: z
+          .boolean()
+          .optional()
+          .describe(
+            "Only after an uncertain send, and only if the user agrees: the bot may run twice.",
+          ),
       }),
       annotations: {
         title: "Dispatch task to a bot",
@@ -163,8 +172,8 @@ export function registerAdminWriteTools(server: ToolRegistrar, ctx: ToolContext)
         openWorldHint: true,
       },
     },
-    safely(async ({ bot, clientKey, ...input }) =>
-      ok(describeResult(await dispatchToBot(ctx, findBot(ctx, bot), { ...input, clientKey }))),
+    safely(async ({ bot, ...input }) =>
+      ok(describeResult(await dispatchToBot(ctx, findBot(ctx, bot), input))),
     ),
   );
 
