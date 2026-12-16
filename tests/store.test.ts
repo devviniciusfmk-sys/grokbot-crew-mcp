@@ -1,27 +1,73 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, test } from "vitest";
 import { TaskStore } from "../src/store.js";
 
-let store: TaskStore;
-afterEach(() => store?.close());
+let store: TaskStore | undefined;
+afterEach(() => {
+  store?.close();
+  store = undefined;
+});
 
 const input = { bot: "vagas", title: "t", instructions: "i", clientKey: "k" };
 
 test("a fast bot that finished before the webhook returned keeps its status", () => {
   store = new TaskStore(":memory:");
   const { task } = store.create(input);
+  expect(store.reserveDispatch(task.id, {})).toBeUndefined();
   store.setStatus(task.id, "done", "result");
-  const after = store.markDispatched(task.id, null);
+  const after = store.finishDispatch(task.id, "sent", null);
   expect(after.status).toBe("done");
   expect(after.dispatchedAt).not.toBeNull();
 });
 
-test("counts dispatches since midnight UTC only", () => {
+test("counts attempts since midnight UTC only", () => {
   let now = new Date("2026-12-16T23:59:00Z");
   store = new TaskStore(":memory:", () => now);
-  store.markDispatched(store.create(input).task.id, null);
+  store.reserveDispatch(store.create(input).task.id, {});
   expect(store.dispatchesToday()).toBe(1);
+  expect(store.dispatchesToday("vagas")).toBe(1);
+  expect(store.dispatchesToday("qa")).toBe(0);
   now = new Date("2026-12-17T00:01:00Z");
   expect(store.dispatchesToday()).toBe(0);
+});
+
+test("a reservation blocks a second one for the same task", () => {
+  store = new TaskStore(":memory:");
+  const { task } = store.create(input);
+  expect(store.reserveDispatch(task.id, {})).toBeUndefined();
+  expect(store.reserveDispatch(task.id, {})).toEqual({ reason: "in_flight" });
+  store.finishDispatch(task.id, "failed", "HTTP 500");
+  expect(store.reserveDispatch(task.id, {})).toBeUndefined();
+  expect(store.dispatchesToday()).toBe(2);
+});
+
+test("closed and uncertain tasks are not reserved again by accident", () => {
+  store = new TaskStore(":memory:");
+  const a = store.create(input).task;
+  store.setStatus(a.id, "cancelled");
+  expect(store.reserveDispatch(a.id, {})).toEqual({ reason: "closed", status: "cancelled" });
+  const b = store.create({ ...input, clientKey: "k2" }).task;
+  store.reserveDispatch(b.id, {});
+  store.finishDispatch(b.id, "uncertain", "timeout");
+  expect(store.reserveDispatch(b.id, {})).toEqual({ reason: "uncertain" });
+  expect(store.reserveDispatch(b.id, {}, { confirmResend: true })).toBeUndefined();
+});
+
+test("opens a 0.1.0 database and adds the delivery column", () => {
+  const dir = mkdtempSync(join(tmpdir(), "crew-"));
+  const path = join(dir, "old.db");
+  const old = new DatabaseSync(path);
+  old.exec(`CREATE TABLE tasks (id TEXT PRIMARY KEY, bot TEXT NOT NULL, title TEXT NOT NULL,
+    instructions TEXT NOT NULL, mission TEXT, status TEXT NOT NULL, client_key TEXT NOT NULL UNIQUE,
+    created_at TEXT NOT NULL, updated_at TEXT NOT NULL, dispatched_at TEXT, dispatch_error TEXT, result TEXT)`);
+  old.close();
+  const upgraded = new TaskStore(path);
+  expect(upgraded.create(input).task.delivery).toBeNull();
+  upgraded.close();
+  rmSync(dir, { recursive: true, force: true });
 });
 
 test("list filters by bot and status and caps the limit", () => {
