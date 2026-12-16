@@ -388,6 +388,10 @@ describe("dynamic registration with the official MCP client", () => {
         saved.verifier = verifier;
       },
       codeVerifier: () => saved.verifier as string,
+      saveDiscoveryState: (state) => {
+        saved.discovery = state;
+      },
+      discoveryState: () => saved.discovery as never,
     };
 
     expect(await auth(provider, { serverUrl: board.url })).toBe("REDIRECT");
