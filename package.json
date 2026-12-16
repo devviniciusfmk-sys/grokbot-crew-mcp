@@ -1,6 +1,6 @@
 {
   "name": "grokbot-crew-mcp",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "MCP task board for Grok Bot agents: hand out work through routine webhooks, get results back through MCP.",
   "type": "module",
   "bin": {
