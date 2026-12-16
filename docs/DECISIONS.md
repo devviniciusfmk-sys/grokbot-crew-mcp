@@ -1,0 +1,45 @@
+# Decisions
+
+## D-001 Board both sides call, not a Grok client
+
+- **Context:** xAI's docs say Grok Bot has routine webhooks (in) and custom MCP servers
+  (out), but no API to send a message to a bot or read its chat.
+- **Decision:** a task board. The webhook only says "there is work"; the bot reads and
+  answers through MCP tools on my server.
+- **Cost:** the orchestrator can't see the bot's chat, only what the bot reports.
+  `cancel_task` can't stop a run that already started inside Grok.
+
+## D-002 Documented routes only
+
+- **Context:** community servers reach Grok Bot through private endpoints of the app.
+- **Decision:** stay on documented features (webhook + MCP).
+- **Cost:** fewer powers (no create bot, no transcripts). In exchange, nothing breaks when
+  the app changes, and I don't risk my account.
+
+## D-003 Read-only by default, plus a daily cap
+
+- **Context:** every dispatch spends my Grok plan. A model in a loop could start many runs.
+- **Decision:** `dispatch_task` and `cancel_task` only exist with
+  `GROKBOT_CREW_ALLOW_DISPATCH=1`, and there is `GROKBOT_CREW_DAILY_LIMIT` (20).
+  Failed webhook calls count too, because they may have reached xAI.
+- **Cost:** one more setting to turn on.
+
+## D-004 Tools chosen per caller, per request
+
+- **Context:** bots and the orchestrator hit the same URL.
+- **Decision:** the token decides the role, and the SDK's `createMcpHandler` builds a new
+  `McpServer` per request with only that role's tools. A model can't call a tool it never sees.
+- **Cost:** a server object per request. Cheap for this traffic.
+
+## D-005 Built-in node:sqlite
+
+- **Context:** I need a small store that survives restarts and is safe with concurrent calls.
+- **Decision:** `node:sqlite` (built into Node 22.13+), WAL mode. No native addon to compile.
+- **Cost:** Node prints an "experimental" warning on 22. Minimum Node is 22.13 instead of 20.
+
+## D-006 Own node:http adapter
+
+- **Context:** the official `@modelcontextprotocol/node` adapter on npm is still on 2.1,
+  behind the 2.5 server package.
+- **Decision:** a 30-line adapter in `src/http.ts` from Node's request to a web `Request`.
+- **Cost:** code I maintain. I'll switch when the adapter catches up.
