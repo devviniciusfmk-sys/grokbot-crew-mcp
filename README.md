@@ -276,6 +276,10 @@ Those fixes came in through a pull request, and since then every change does.
 - Rate limit for failed token attempts.
 - MCP elicitation: ask the user to confirm inside the client before `dispatch_task`.
 
+## Contact
+
+Vinicius Fernandes · vinicius@ambern.dev · issues and pull requests are welcome.
+
 ## License
 
 MIT
