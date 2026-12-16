@@ -29,7 +29,8 @@ function oauthSettings(extra: Partial<OAuthConfig> = {}): OAuthConfig {
   return {
     publicUrl: "http://127.0.0.1",
     ownerPassword: PASSWORD,
-    redirectHosts: [],
+    redirectAllow: [REDIRECT],
+    allowDcr: true,
     staticClientId: "grokbot-crew",
     ...extra,
   };
@@ -245,8 +246,22 @@ describe("approval page", () => {
     expect(response.headers.get("location")).toBeNull();
   });
 
-  test("a redirect outside the allow list is refused without redirecting", async () => {
-    board = await startWithOAuth({ redirectHosts: ["grok.com"] });
+  test("a redirect not on the allow list is refused, shown and logged without a redirect", async () => {
+    board = await startWithOAuth();
+    const evil = "https://evil.example/cb?x=1";
+    const response = await fetch(authorizeUrl("grokbot-crew", pkce().challenge, evil), {
+      redirect: "manual",
+    });
+    expect(response.status).toBe(400);
+    expect(response.headers.get("location")).toBeNull();
+    expect(await response.text()).toContain("https://evil.example/cb");
+    const log = board.auditLines.join("\n");
+    expect(log).toContain('"redirect":"https://evil.example/cb"');
+    expect(log).not.toContain("x=1");
+  });
+
+  test("an empty allow list refuses every sign-in", async () => {
+    board = await startWithOAuth({ redirectAllow: [] });
     const response = await fetch(authorizeUrl("grokbot-crew", pkce().challenge), {
       redirect: "manual",
     });
@@ -254,10 +269,73 @@ describe("approval page", () => {
     expect(response.headers.get("location")).toBeNull();
   });
 
-  test("plain PKCE or no PKCE is refused", async () => {
+  test("a bad request is never redirected to an address off the list", async () => {
     board = await startWithOAuth();
-    const url = authorizeUrl("grokbot-crew", "abc");
-    url.searchParams.set("code_challenge_method", "plain");
+    const url = authorizeUrl("grokbot-crew", pkce().challenge, "https://evil.example/cb");
+    url.searchParams.set("response_type", "token");
+    const response = await fetch(url, { redirect: "manual" });
+    expect(response.status).toBe(400);
+    expect(response.headers.get("location")).toBeNull();
+  });
+
+  test("a state longer than 512 characters is refused", async () => {
+    board = await startWithOAuth();
+    const url = authorizeUrl("grokbot-crew", pkce().challenge);
+    url.searchParams.set("state", "s".repeat(513));
+    expect((await fetch(url, { redirect: "manual" })).status).toBe(400);
+  });
+
+  test("the lock opens again after 15 minutes, and the right password clears old mistakes", async () => {
+    board = await startWithOAuth();
+    const requestId = await openApproval(authorizeUrl("grokbot-crew", pkce().challenge));
+    for (let i = 0; i < 4; i++) {
+      await answer(requestId, { action: "approve", role: "admin", password: `wrong-${i}` });
+    }
+    const right = await answer(requestId, { action: "approve", role: "admin", password: PASSWORD });
+    expect(right.status).toBe(302);
+
+    const next = await openApproval(authorizeUrl("grokbot-crew", pkce().challenge));
+    for (let i = 0; i < 4; i++) {
+      await answer(next, { action: "approve", role: "admin", password: `wrong-${i}` });
+    }
+    // Only 4 new mistakes after the good one: not locked.
+    expect((await answer(next, { action: "approve", role: "admin", password: "x" })).status).toBe(
+      400,
+    );
+    const locked = await answer(next, { action: "approve", role: "admin", password: PASSWORD });
+    expect(await locked.text()).toContain("Too many wrong passwords");
+    board.tick(15 * 60 * 1000 + 1);
+    const fresh = await openApproval(authorizeUrl("grokbot-crew", pkce().challenge));
+    const open = await answer(fresh, { action: "approve", role: "admin", password: PASSWORD });
+    expect(open.status).toBe(302);
+  });
+
+  test("no role is picked for you", async () => {
+    board = await startWithOAuth();
+    const html = await (await fetch(authorizeUrl("grokbot-crew", pkce().challenge))).text();
+    expect(html).toContain('<option value="" disabled selected>');
+    expect(html).not.toContain('value="admin" selected');
+    expect(html).toContain("http://localhost:4000/callback");
+    expect(html).toContain("fixed client id");
+  });
+
+  test.each([
+    ["plain method", (url: URL) => url.searchParams.set("code_challenge_method", "plain")],
+    [
+      "no PKCE at all",
+      (url: URL) => {
+        url.searchParams.delete("code_challenge");
+        url.searchParams.delete("code_challenge_method");
+      },
+    ],
+    [
+      "a challenge that is not a SHA-256",
+      (url: URL) => url.searchParams.set("code_challenge", "abc"),
+    ],
+  ])("%s is refused", async (_name, change) => {
+    board = await startWithOAuth();
+    const url = authorizeUrl("grokbot-crew", pkce().challenge);
+    change(url);
     const response = await fetch(url, { redirect: "manual" });
     expect(response.status).toBe(302);
     expect(new URL(response.headers.get("location") ?? "").searchParams.get("error")).toBe(
@@ -289,6 +367,47 @@ describe("token endpoint", () => {
     const again = await token(fields);
     expect(again.status).toBe(400);
     expect(await again.json()).toMatchObject({ error: "invalid_grant" });
+  });
+
+  test("a code expires after 60 seconds", async () => {
+    board = await startWithOAuth();
+    const { code, verifier } = await codeFor("bot:vagas");
+    board.tick(61_000);
+    const late = await token({
+      grant_type: "authorization_code",
+      client_id: "grokbot-crew",
+      code,
+      redirect_uri: REDIRECT,
+      code_verifier: verifier,
+    });
+    expect(late.status).toBe(400);
+  });
+
+  test("a broken Basic header is a 401, not a crash", async () => {
+    board = await startWithOAuth();
+    for (const value of ["%E0%A4%A:x", "no-colon"]) {
+      const response = await fetch(new URL("/token", origin()), {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/x-www-form-urlencoded",
+          Authorization: `Basic ${Buffer.from(value).toString("base64")}`,
+        },
+        body: new URLSearchParams({ grant_type: "refresh_token", refresh_token: "x" }),
+      });
+      expect(response.status).toBe(401);
+    }
+  });
+
+  test("refresh stops working for a bot removed from the config", async () => {
+    board = await startWithOAuth();
+    const tokens = await signIn("bot:qa");
+    board.config.bots = board.config.bots.filter((bot) => bot.name !== "qa");
+    const refreshed = await token({
+      grant_type: "refresh_token",
+      client_id: "grokbot-crew",
+      refresh_token: tokens.refresh_token,
+    });
+    expect(refreshed.status).toBe(400);
   });
 
   test("a wrong PKCE verifier burns the code", async () => {
@@ -352,6 +471,75 @@ describe("token endpoint", () => {
     expect(log).not.toContain(tokens.access_token);
     expect(log).not.toContain(tokens.refresh_token);
     expect(log).not.toContain(PASSWORD);
+  });
+});
+
+describe("registration", () => {
+  function register(body: unknown) {
+    return fetch(new URL("/register", origin()), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+  }
+
+  test("is off unless the owner turns it on", async () => {
+    board = await startWithOAuth({ allowDcr: false });
+    expect((await register({ redirect_uris: [REDIRECT] })).status).toBe(404);
+    const meta = await (await fetch(`${origin()}/.well-known/oauth-authorization-server`)).json();
+    expect(meta.registration_endpoint).toBeUndefined();
+  });
+
+  test.each([
+    ["a null body", null],
+    ["an array body", []],
+    ["no redirect", {}],
+    ["an address off the allow list", { redirect_uris: ["https://evil.example/cb"] }],
+    ["plain http outside localhost", { redirect_uris: ["http://evil.example/cb"] }],
+    ["a javascript: address", { redirect_uris: ["javascript:alert(1)"] }],
+    ["a fragment", { redirect_uris: [`${REDIRECT}#x`] }],
+    ["more than 5 addresses", { redirect_uris: Array(6).fill(REDIRECT) }],
+  ])("refuses %s with a 400", async (_name, body) => {
+    board = await startWithOAuth();
+    const response = await register(body);
+    expect(response.status).toBe(400);
+    expect((await response.json()).error).toMatch(/^invalid_/);
+  });
+
+  test("stops at 100 clients", async () => {
+    board = await startWithOAuth();
+    for (let i = 0; i < 100; i++) {
+      expect((await register({ redirect_uris: [REDIRECT] })).status).toBe(201);
+    }
+    const extra = await register({ redirect_uris: [REDIRECT] });
+    expect(extra.status).toBe(400);
+  });
+
+  test("a client must send its secret the way it registered", async () => {
+    board = await startWithOAuth();
+    const created = await (
+      await register({
+        redirect_uris: [REDIRECT],
+        token_endpoint_auth_method: "client_secret_basic",
+      })
+    ).json();
+    const inForm = await token({
+      grant_type: "refresh_token",
+      client_id: created.client_id,
+      client_secret: created.client_secret,
+      refresh_token: "x",
+    });
+    expect(inForm.status).toBe(401);
+    const asBasic = await fetch(new URL("/token", origin()), {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/x-www-form-urlencoded",
+        Authorization: `Basic ${Buffer.from(`${created.client_id}:${created.client_secret}`).toString("base64")}`,
+      },
+      body: new URLSearchParams({ grant_type: "refresh_token", refresh_token: "x" }),
+    });
+    expect(asBasic.status).toBe(400);
+    expect((await asBasic.json()).error).toBe("invalid_grant");
   });
 });
 
