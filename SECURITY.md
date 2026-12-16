@@ -6,7 +6,8 @@ not a public issue.
 
 ## What the server does
 
-- Read-only unless `GROKBOT_CREW_ALLOW_DISPATCH=1`. A daily cap on routine runs.
+- Read-only unless the config picks the `standard` or `full` profile. A daily cap on routine runs
+  unless the config says `"unlimited"` in words, and then a warning at every start.
 - Listens on `127.0.0.1` by default. Put HTTPS in front before exposing it.
 - Every caller needs a bearer token of 24+ characters. Tokens must all be different and are
   compared in constant time. Wrong or missing token: `401`, no MCP code runs.

@@ -1,0 +1,9 @@
+{
+  "profile": "standard",
+  "dailyLimit": 20,
+  "tools": { "cancel_task": true },
+  "bots": {
+    "vagas": { "dailyLimit": 10 },
+    "qa": { "dispatch": false }
+  }
+}

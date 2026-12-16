@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- Config file `grokbot-crew.config.json`: profiles `readonly`, `standard`, `full`; daily limit as a
+  number or `"unlimited"`; per-tool and per-bot switches; per-bot limits. Env overrides.
+- New tool `dispatch_many`: same task to several bots in parallel.
+- `examples/controlled.config.json` and `examples/unrestricted.config.json`.
+- `GROKBOT_CREW_ALLOW_DISPATCH` still works and means profile `standard`.
+
 ## 0.1.0 - 2026-12-16
 
 - First release: task board over MCP (Streamable HTTP) for Grok Bots.

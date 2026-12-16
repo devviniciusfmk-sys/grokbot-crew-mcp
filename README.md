@@ -8,8 +8,9 @@
 
 A small MCP server that works as a **task board for Grok Bot agents**. My orchestrator
 (Claude Code, or any MCP client) hands out work, the bots pick it up, report progress
-and send results back, all through MCP. It starts **read-only**: sending work to a bot
-needs an explicit switch and has a daily limit.
+and send results back, all through MCP. It starts **read-only**. You choose how much
+control it has: a **controlled** mode with daily limits for anyone who uses this repo, or an
+**unrestricted** mode with every tool and no cap, for your own bots.
 
 ![demo: the orchestrator dispatches a task, a simulated bot reports and finishes it](docs/screenshots/demo.gif)
 
@@ -85,10 +86,11 @@ gets orchestrator tools, a bot gets bot tools for its own tasks. More in
 | `get_task`      | One task with its progress notes and result                      |
 | `wait_for_task` | Waits until a task is done, failed or cancelled (or the timeout) |
 
-**Orchestrator, only with `GROKBOT_CREW_ALLOW_DISPATCH=1`**
+**Orchestrator, writes (profile `standard` or `full`, see [Configuration](#configuration))**
 
 | Tool            | What it does                                                                   |
 | --------------- | ------------------------------------------------------------------------------ |
+| `dispatch_many` | Same task to several bots at once, in parallel, one task id per bot            |
 | `dispatch_task` | Saves a task and starts the bot's routine. Same `clientKey` never runs twice   |
 | `cancel_task`   | Closes an open task. The bot is told on its next call (Grok's run keeps going) |
 
@@ -102,6 +104,24 @@ gets orchestrator tools, a bot gets bot tools for its own tasks. More in
 | `complete_task`   | Finishes with `done` or `failed` and a result |
 
 A bot without a webhook still works: it calls `my_tasks` on a schedule routine and pulls.
+
+## Configuration
+
+Secrets stay in `.env`. The rules go in `grokbot-crew.config.json`:
+
+```json
+{ "profile": "full", "dailyLimit": "unlimited" }
+```
+
+| Mode             | Profile    | Daily limit               | For                          |
+| ---------------- | ---------- | ------------------------- | ---------------------------- |
+| Read-only        | `readonly` | n/a (default, no file)    | trying it safely             |
+| **Controlled**   | `standard` | 20, plus per-bot limits   | anyone who uses this repo    |
+| **Unrestricted** | `full`     | `"unlimited"`, on purpose | your own bots, your own bill |
+
+You can also turn single tools on or off and stop dispatch to one bot. Bad values stop the
+server at startup with a message that names the field. All of it in
+[docs/CONFIGURATION.md](docs/CONFIGURATION.md); ready files in [examples/](examples/).
 
 ## Run it
 
@@ -184,10 +204,13 @@ src/
   tools/              admin-tools.ts, bot-tools.ts
   store.ts            node:sqlite (tasks, notes)
   webhook.ts          calls the routine webhook
-  config.ts auth.ts audit.ts results.ts
+  dispatch.ts         limits, retry key, one dispatch
+  config.ts           env + config file, profiles
+  auth.ts audit.ts results.ts
 tests/                39 tests, real HTTP + fake webhook
 scripts/demo.ts       the local demo
-docs/                 ARCHITECTURE, DECISIONS, SETUP, screenshots
+docs/                 ARCHITECTURE, CONFIGURATION, DECISIONS, SETUP, screenshots
+examples/             controlled and unrestricted config files
 ```
 
 ## Tests
@@ -209,8 +232,8 @@ from xAI's docs. That check is the first item of the roadmap.
 
 ## Security
 
-- Read-only until `GROKBOT_CREW_ALLOW_DISPATCH=1`, and a daily cap on routine runs
-  (`GROKBOT_CREW_DAILY_LIMIT`, 20 by default), so a looping model can't burn the plan.
+- Read-only by default. A daily cap on routine runs (20) unless you write `"unlimited"` in the
+  config, and then the server warns at every start.
 - One token per bot and one for the admin, 24+ characters, all different. Compared in
   constant time.
 - A bot can't see or change another bot's task. It gets the same "not found" either way.

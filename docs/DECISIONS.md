@@ -43,3 +43,19 @@
   behind the 2.5 server package.
 - **Decision:** a 30-line adapter in `src/http.ts` from Node's request to a web `Request`.
 - **Cost:** code I maintain. I'll switch when the adapter catches up.
+
+## D-007 Rules in a config file, secrets in env
+
+- **Context:** I want full control over my own bots, but people who use the repo need safe limits.
+  One env switch (`ALLOW_DISPATCH`) was not enough to say both.
+- **Decision:** `grokbot-crew.config.json` with three profiles, a daily limit that can be
+  `"unlimited"`, per-tool and per-bot switches. Validated with Zod at startup. Env still wins, so
+  one machine can differ. Secrets never go in the file.
+- **Cost:** two places to look. The README and docs/CONFIGURATION.md say which goes where.
+
+## D-008 "unlimited" is never a default
+
+- **Context:** no cap means a looping model can spend the whole plan.
+- **Decision:** the full profile keeps the limit of 20 unless the file or env says `"unlimited"`
+  in words, and then every start prints a warning.
+- **Cost:** one more line to write for the unrestricted mode.
