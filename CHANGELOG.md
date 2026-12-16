@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.2.0 - 2026-12-16
+## Unreleased
 
 - Config file `grokbot-crew.config.json`: profiles `readonly`, `standard`, `full`; daily limit as a
   number or `"unlimited"`; per-tool and per-bot switches; per-bot limits. Env overrides.

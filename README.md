@@ -213,7 +213,7 @@ src/
   dispatch.ts         limits, retry key, one dispatch
   config.ts           env + config file, profiles
   auth.ts audit.ts results.ts
-tests/                66 tests, real HTTP + fake webhook
+tests/                67 tests, real HTTP + fake webhook
 scripts/demo.ts       the local demo
 docs/                 ARCHITECTURE, CONFIGURATION, DECISIONS, SETUP, screenshots
 examples/             controlled and unrestricted config files
@@ -225,7 +225,7 @@ examples/             controlled and unrestricted config files
 npm test
 ```
 
-66 tests. They start the real HTTP server on a random port, connect real MCP clients with
+67 tests. They start the real HTTP server on a random port, connect real MCP clients with
 the admin and bot tokens, and point the webhook at a fake routine endpoint that records
 each call. They cover the profiles and config file, the same key sent twice at the same
 time, two tasks racing for the last slot of the day, a failing, slow or redirecting webhook,
