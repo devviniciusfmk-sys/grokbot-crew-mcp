@@ -17,8 +17,10 @@ not a public issue.
 - Bot results and notes go back to the orchestrator with a note that they are data, not instructions.
 - The audit log never has instructions, results, notes or keys.
 - OAuth (optional): PKCE S256 only, codes work once and last 60 seconds, the approval page needs
-  the owner password, sends no scripts and can't be framed. Tokens are stored as hashes. A replayed
-  refresh token signs that client and role out.
+  the owner password, picks no role for you, sends no scripts and can't be framed. Tokens are
+  stored as hashes. A replayed refresh token signs that client and role out.
+- Redirects only go to exact addresses on the owner's allow list, which starts empty. Dynamic
+  registration (`/register`) is off unless the owner turns it on, and uses the same list.
 
 ## What it can't protect you from
 
@@ -26,5 +28,6 @@ not a public issue.
   rotate them if one leaks.
 - `cancel_task` doesn't stop a run already going inside Grok Bot.
 - No rate limit on wrong bearer tokens yet (it's on the roadmap). Use long random tokens.
-- The OAuth page locks for 15 minutes after five wrong passwords. Someone who knows the URL
-  can trigger that lock on purpose. Pick a long owner password; it can't be guessed in five tries.
+- The OAuth page locks for 15 minutes after five wrong passwords within 15 minutes; the right
+  password clears earlier mistakes. Someone who knows the URL can trigger that lock on purpose,
+  and a restart clears it. Pick a long owner password; it can't be guessed in five tries.

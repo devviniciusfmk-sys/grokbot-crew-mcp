@@ -28,7 +28,7 @@ officially, is two doors:
 1. A **routine webhook**: an HTTPS POST with a bearer key starts one of the bot's routines.
    It answers `200` when the run was accepted, not when it is finished.
 2. **Custom MCP servers**: a bot can call tools on an MCP server you host (Streamable HTTP,
-   bearer token in a custom header).
+   a bearer token in a custom header, or OAuth 2.1 with PKCE).
 
 So this server joins the two. The orchestrator calls `dispatch_task`, which saves the task
 and fires the routine webhook. The bot then talks back to the same server through MCP:
@@ -221,7 +221,7 @@ src/
   oauth/              optional sign-in: server.ts, store.ts, page.ts
   oauth-cli.ts        list and revoke sign-ins
   auth.ts audit.ts results.ts
-tests/                95 tests, real HTTP + fake webhook
+tests/                118 tests, real HTTP + fake webhook
 scripts/demo.ts       the local demo
 docs/                 ARCHITECTURE, CONFIGURATION, DECISIONS, SETUP, screenshots
 examples/             controlled and unrestricted config files
@@ -233,14 +233,15 @@ examples/             controlled and unrestricted config files
 npm test
 ```
 
-95 tests. They start the real HTTP server on a random port, connect real MCP clients with
+118 tests. They start the real HTTP server on a random port, connect real MCP clients with
 the admin and bot tokens, and point the webhook at a fake routine endpoint that records
 each call. They cover the profiles and config file, the same key sent twice at the same
 time, two tasks racing for the last slot of the day, a failing, slow or redirecting webhook,
 a cancelled task that must not go out again, bots that try to touch another bot's task, the
 401s, an old (2025-era) MCP client, an old database, and that logs never hold instructions,
 results or keys. The OAuth tests run the whole sign-in, also with the official MCP SDK client,
-plus wrong passwords, a reused code, a wrong PKCE verifier and a replayed refresh token.
+plus a redirect off the allow list, wrong passwords and the 15-minute lock, a reused or expired
+code, a wrong or missing PKCE, broken registrations and a replayed refresh token.
 
 ![tests](docs/screenshots/tests.png)
 

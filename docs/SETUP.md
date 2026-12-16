@@ -37,7 +37,14 @@ Add to `.env` and restart:
 ```
 GROKBOT_CREW_PUBLIC_URL=https://crew.example.com
 GROKBOT_CREW_OWNER_PASSWORD=<16+ characters, only you know it>
+GROKBOT_CREW_OAUTH_REDIRECT_ALLOW=
 ```
+
+The allow list starts empty on purpose, so the first try is refused. I don't know Grok's
+callback address in advance, and accepting any address would let someone send me a real
+approval link that returns the code to their own site. The refused page and the log
+(`oauth_redirect_refused`) show the address Grok used, without the query. If it is really
+Grok's, put that exact address in `GROKBOT_CREW_OAUTH_REDIRECT_ALLOW`, restart and connect again.
 
 When I added the URL, Grok Bot showed a form called "OAuth credentials required". Fill it in like this:
 
@@ -55,7 +62,8 @@ Then "Save & connect" opens this page. Pick the bot, type the owner password and
 ![approval page](screenshots/oauth-approval.png)
 
 The bot gets a token that lasts one hour and refreshes by itself. I never see or copy it.
-Clients that do automatic discovery and registration (the official MCP SDK does) only need the URL.
+Clients that register themselves (the official MCP SDK does) also need
+`GROKBOT_CREW_OAUTH_ALLOW_DCR=1`, and their callback must be on the same allow list.
 
 ### Option B: a fixed token in a header
 

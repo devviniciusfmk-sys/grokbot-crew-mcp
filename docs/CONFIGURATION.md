@@ -78,9 +78,11 @@ with a sign-in page instead of a pasted token. The flow is in [SETUP.md](SETUP.m
 | `GROKBOT_CREW_PUBLIC_URL`           | public https address, scheme and host only. Turns OAuth on                |
 | `GROKBOT_CREW_OWNER_PASSWORD`       | 16+ characters. You type it on the approval page. Turns OAuth on          |
 | `GROKBOT_CREW_OAUTH_CLIENT_ID`      | fixed public client id for forms that ask for one. Default `grokbot-crew` |
-| `GROKBOT_CREW_OAUTH_REDIRECT_HOSTS` | optional allow list of redirect hosts, like `grok.com`                    |
+| `GROKBOT_CREW_OAUTH_REDIRECT_ALLOW` | exact redirect URIs, comma separated. Empty: every sign-in is refused     |
+| `GROKBOT_CREW_OAUTH_ALLOW_DCR`      | `1` opens `/register` (dynamic registration). Off by default              |
 
-Only one of the two first vars set stops startup. The static tokens keep working next to OAuth.
+Only one of the two first vars set stops startup. A redirect in the allow list must be https
+(http only on localhost) with no user info, query or fragment, or startup stops. The static tokens keep working next to OAuth.
 
 See who is signed in and sign one out (same database as the server):
 

@@ -102,5 +102,8 @@ sequenceDiagram
 The token maps to a role, `admin` or `bot:<name>`, chosen on the approval page. From there it
 is the same as a static token: the same tools, the same rule that a bot only sees its own tasks.
 The database keeps SHA-256 hashes only. Refresh tokens work once; if an old one comes back,
-that client and role lose every token. Pending approvals and codes live in memory, so a restart
-only means signing in again.
+that client and role lose every token. Pending approvals (at most 200), codes and the password
+lock live in memory, so a restart means signing in again and also clears the lock.
+
+The redirect must be on the owner's exact allow list, also for errors: a request with an
+address off the list gets a 400 page, never a 302. `/register` is off unless the owner opens it.
