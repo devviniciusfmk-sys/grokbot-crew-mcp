@@ -1,5 +1,8 @@
 import { describe, expect, test } from "vitest";
-import { ConfigError, loadConfig } from "../src/config.js";
+import { ConfigError, type FileReader, loadConfig as load } from "../src/config.js";
+
+const noFile: FileReader = () => undefined;
+const loadConfig = (env: NodeJS.ProcessEnv, read: FileReader = noFile) => load(env, read);
 
 const base = {
   GROKBOT_CREW_BOTS: "vagas, QA",
@@ -9,17 +12,27 @@ const base = {
 };
 
 describe("loadConfig", () => {
-  test("reads bots and keeps dispatch off by default", () => {
-    const config = loadConfig(base);
+  test("reads bots and stays read-only by default", () => {
+    const config = loadConfig(base, noFile);
     expect(config.bots.map((b) => b.name)).toEqual(["vagas", "qa"]);
-    expect(config.allowDispatch).toBe(false);
+    expect(config.profile).toBe("readonly");
+    expect([...config.tools].sort()).toEqual([
+      "get_task",
+      "list_bots",
+      "list_tasks",
+      "wait_for_task",
+    ]);
     expect(config.host).toBe("127.0.0.1");
     expect(config.dailyDispatchLimit).toBe(20);
   });
 
-  test("turns dispatch on only with an explicit flag", () => {
-    expect(loadConfig({ ...base, GROKBOT_CREW_ALLOW_DISPATCH: "1" }).allowDispatch).toBe(true);
-    expect(loadConfig({ ...base, GROKBOT_CREW_ALLOW_DISPATCH: "nope" }).allowDispatch).toBe(false);
+  test("the old ALLOW_DISPATCH switch still means the standard profile", () => {
+    expect(loadConfig({ ...base, GROKBOT_CREW_ALLOW_DISPATCH: "1" }, noFile).profile).toBe(
+      "standard",
+    );
+    expect(loadConfig({ ...base, GROKBOT_CREW_ALLOW_DISPATCH: "nope" }, noFile).profile).toBe(
+      "readonly",
+    );
   });
 
   test("needs at least one bot", () => {
@@ -63,5 +76,77 @@ describe("loadConfig", () => {
       GROKBOT_CREW_BOT_VAGAS_WEBHOOK_KEY: "k".repeat(24),
     });
     expect(config.bots[0]?.webhookUrl).toBe("http://127.0.0.1:9999/hook");
+  });
+});
+
+describe("config file", () => {
+  const file =
+    (json: unknown): FileReader =>
+    (path) =>
+      path === "grokbot-crew.config.json" ? JSON.stringify(json) : undefined;
+
+  test("sets the profile, limits and tool switches", () => {
+    const config = loadConfig(
+      base,
+      file({
+        profile: "full",
+        dailyLimit: "unlimited",
+        tools: { cancel_task: false },
+        bots: { qa: { dispatch: false }, vagas: { dailyLimit: 5 } },
+      }),
+    );
+    expect(config.profile).toBe("full");
+    expect(config.dailyDispatchLimit).toBe("unlimited");
+    expect(config.tools.has("dispatch_many")).toBe(true);
+    expect(config.tools.has("cancel_task")).toBe(false);
+    expect(config.bots.find((b) => b.name === "qa")?.dispatch).toBe(false);
+    expect(config.bots.find((b) => b.name === "vagas")?.dailyLimit).toBe(5);
+    expect(config.configFile).toBe("grokbot-crew.config.json");
+  });
+
+  test("a switch can turn one write tool on in read-only", () => {
+    const config = loadConfig(base, file({ tools: { dispatch_task: true } }));
+    expect(config.profile).toBe("readonly");
+    expect(config.tools.has("dispatch_task")).toBe(true);
+    expect(config.tools.has("cancel_task")).toBe(false);
+  });
+
+  test("env wins over the file for profile and limit", () => {
+    const config = loadConfig(
+      { ...base, GROKBOT_CREW_PROFILE: "readonly", GROKBOT_CREW_DAILY_LIMIT: "7" },
+      file({ profile: "full", dailyLimit: "unlimited" }),
+    );
+    expect(config.profile).toBe("readonly");
+    expect(config.dailyDispatchLimit).toBe(7);
+  });
+
+  test("unlimited only when written on purpose", () => {
+    expect(loadConfig(base, file({ profile: "full" })).dailyDispatchLimit).toBe(20);
+    expect(loadConfig({ ...base, GROKBOT_CREW_DAILY_LIMIT: "unlimited" }).dailyDispatchLimit).toBe(
+      "unlimited",
+    );
+  });
+
+  test("clear errors for a bad file", () => {
+    expect(() => loadConfig(base, () => "{ not json")).toThrow(/not valid JSON/);
+    expect(() => loadConfig(base, file({ profile: "god" }))).toThrow(/profile/);
+    expect(() => loadConfig(base, file({ dailyLimit: 0 }))).toThrow(/dailyLimit/);
+    expect(() => loadConfig(base, file({ tools: { rm_rf: true } }))).toThrow(/tools/);
+    expect(() => loadConfig(base, file({ extra: 1 }))).toThrow(/Config file/);
+    expect(() => loadConfig(base, file({ bots: { ghost: { dispatch: true } } }))).toThrow(
+      /not in GROKBOT_CREW_BOTS/,
+    );
+  });
+
+  test("a named file that is missing is an error, the default one is optional", () => {
+    expect(() => loadConfig({ ...base, GROKBOT_CREW_CONFIG: "crew.json" })).toThrow(/not found/);
+    expect(loadConfig(base).configFile).toBeUndefined();
+  });
+
+  test("refuses a bad profile or limit in env", () => {
+    expect(() => loadConfig({ ...base, GROKBOT_CREW_PROFILE: "admin" })).toThrow(/PROFILE/);
+    for (const bad of ["0", "-3", "2.5", "lots"]) {
+      expect(() => loadConfig({ ...base, GROKBOT_CREW_DAILY_LIMIT: bad })).toThrow(/DAILY_LIMIT/);
+    }
   });
 });
