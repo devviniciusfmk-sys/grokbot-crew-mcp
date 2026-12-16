@@ -69,7 +69,7 @@ export function createHttpServer(ctx: ToolContext): Server {
   const oauthStore = ctx.config.oauth ? new OAuthStore(ctx.config.dbPath) : undefined;
   const oauth =
     ctx.config.oauth && oauthStore
-      ? new OAuthServer(ctx.config, ctx.config.oauth, oauthStore, ctx.audit)
+      ? new OAuthServer(ctx.config, ctx.config.oauth, oauthStore, ctx.audit, ctx.now)
       : undefined;
 
   const server = createServer(async (req, res) => {

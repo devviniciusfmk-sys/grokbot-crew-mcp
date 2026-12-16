@@ -20,6 +20,10 @@ const MAX_FORM_BYTES = 16 * 1024;
 const MAX_REDIRECT_URIS = 5;
 const AUTH_METHODS: AuthMethod[] = ["none", "client_secret_post", "client_secret_basic"];
 const VERIFIER = /^[A-Za-z0-9._~-]{43,128}$/;
+/** base64url of a SHA-256 hash, no padding: always 43 characters. */
+const CHALLENGE = /^[A-Za-z0-9_-]{43}$/;
+const MAX_STATE = 512;
+const MAX_PENDING = 200;
 
 /** An /authorize request waiting for the owner to approve it. */
 interface Pending {
@@ -91,6 +95,7 @@ export class OAuthServer {
   private pending = new Map<string, Pending>();
   private codes = new Map<string, IssuedCode>();
   private failures: number[] = [];
+  private lockedUntil = 0;
 
   constructor(
     private config: Config,
@@ -110,10 +115,14 @@ export class OAuthServer {
     return client.id === this.settings.staticClientId;
   }
 
-  /** Static client: any redirect the allow list accepts. Registered client: exact match. */
+  /**
+   * The redirect must be on the owner's allow list, exactly. A registered client must also
+   * have registered it. Without this, anyone could send the owner a real approval link
+   * that returns the code to their own site.
+   */
   private redirectFits(client: OAuthClient, uri: string): boolean {
-    if (this.isStatic(client)) return this.redirectUriAllowed(uri);
-    return client.redirectUris.includes(uri);
+    if (!this.settings.redirectAllow.includes(uri)) return false;
+    return this.isStatic(client) || client.redirectUris.includes(uri);
   }
 
   get issuer(): string {
@@ -164,7 +173,7 @@ export class OAuthServer {
         sendJson(res, 200, this.metadata());
         return true;
       }
-      if (path === "/register" && method === "POST") {
+      if (path === "/register" && method === "POST" && this.settings.allowDcr) {
         await this.register(req, res);
         return true;
       }
@@ -195,7 +204,7 @@ export class OAuthServer {
       issuer: this.issuer,
       authorization_endpoint: `${this.issuer}/authorize`,
       token_endpoint: `${this.issuer}/token`,
-      registration_endpoint: `${this.issuer}/register`,
+      ...(this.settings.allowDcr ? { registration_endpoint: `${this.issuer}/register` } : {}),
       response_types_supported: ["code"],
       grant_types_supported: ["authorization_code", "refresh_token"],
       code_challenge_methods_supported: ["S256"],
@@ -205,29 +214,34 @@ export class OAuthServer {
   }
 
   private redirectUriAllowed(raw: unknown): raw is string {
-    if (typeof raw !== "string" || raw.length > 2000) return false;
-    let url: URL;
+    return typeof raw === "string" && this.settings.redirectAllow.includes(raw);
+  }
+
+  /** Origin and path only, so a refused address can be added to the allow list. */
+  private refusedRedirect(clientId: string, raw: string): string {
+    let shown = "(not a URL)";
     try {
-      url = new URL(raw);
-    } catch {
-      return false;
-    }
-    if (url.hash) return false;
-    const local = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
-    if (url.protocol !== "https:" && !(local && url.protocol === "http:")) return false;
-    const hosts = this.settings.redirectHosts;
-    return hosts.length === 0 || hosts.includes(url.hostname.toLowerCase());
+      const url = new URL(raw);
+      shown = `${url.origin}${url.pathname}`;
+    } catch {}
+    audit(this.sink, "oauth_redirect_refused", { client: clientId, redirect: shown });
+    return shown;
   }
 
   private async register(req: IncomingMessage, res: ServerResponse) {
-    let body: Record<string, unknown>;
+    let parsed: unknown;
     try {
-      body = JSON.parse(await readBody(req)) as Record<string, unknown>;
+      parsed = JSON.parse(await readBody(req));
     } catch (error) {
       if (error instanceof BodyTooLarge) throw error;
       oauthError(res, 400, "invalid_client_metadata", "Body must be JSON.");
       return;
     }
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+      oauthError(res, 400, "invalid_client_metadata", "Body must be a JSON object.");
+      return;
+    }
+    const body = parsed as Record<string, unknown>;
     const uris = body.redirect_uris;
     if (
       !Array.isArray(uris) ||
@@ -239,7 +253,7 @@ export class OAuthServer {
         res,
         400,
         "invalid_redirect_uri",
-        "redirect_uris must list 1 to 5 https addresses this server allows.",
+        "redirect_uris must list 1 to 5 addresses from the owner's allow list.",
       );
       return;
     }
@@ -305,11 +319,23 @@ export class OAuthServer {
     const redirectUri =
       asked ?? (client.redirectUris.length === 1 ? client.redirectUris[0] : undefined);
     if (!redirectUri || !this.redirectFits(client, redirectUri)) {
-      // Never redirect to an address the client did not register.
-      this.sendHtml(res, 400, errorPage("The return address does not match this app."));
+      // Never redirect to an address that is not on the owner's list, not even with an error.
+      const shown = redirectUri ? this.refusedRedirect(client.id, redirectUri) : "(none)";
+      this.sendHtml(
+        res,
+        400,
+        errorPage(
+          `This return address is not on the allow list: ${shown}. ` +
+            "If it is really your client, add the exact address to GROKBOT_CREW_OAUTH_REDIRECT_ALLOW and restart.",
+        ),
+      );
       return;
     }
     const state = query.get("state") ?? undefined;
+    if (state && state.length > MAX_STATE) {
+      this.sendHtml(res, 400, errorPage("The state parameter is too long."));
+      return;
+    }
     const fail = (error: string, description: string) =>
       this.redirect(res, redirectUri, { error, error_description: description, state });
 
@@ -318,7 +344,7 @@ export class OAuthServer {
       return;
     }
     const challenge = query.get("code_challenge");
-    if (!challenge || query.get("code_challenge_method") !== "S256") {
+    if (!challenge || !CHALLENGE.test(challenge) || query.get("code_challenge_method") !== "S256") {
       fail("invalid_request", "PKCE with S256 is required.");
       return;
     }
@@ -328,6 +354,10 @@ export class OAuthServer {
       return;
     }
     this.dropExpired();
+    if (this.pending.size >= MAX_PENDING) {
+      this.sendHtml(res, 503, errorPage("Too many sign-ins waiting. Try again in a few minutes."));
+      return;
+    }
     const requestId = randomToken();
     this.pending.set(requestId, {
       clientId: client.id,
@@ -354,7 +384,8 @@ export class OAuthServer {
       approvalPage({
         requestId,
         clientName: client.name ?? client.id,
-        redirectHost: target.host,
+        clientKind: this.isStatic(client) ? "fixed" : "registered",
+        redirectTo: `${target.origin}${target.pathname}`,
         roles: this.roles(),
         ...(error ? { error } : {}),
       }),
@@ -362,10 +393,19 @@ export class OAuthServer {
     );
   }
 
+  /** Five wrong passwords in 15 minutes lock the page for the next 15 minutes. */
   private locked(): boolean {
-    const since = this.now() - LOCK_WINDOW_MS;
-    this.failures = this.failures.filter((at) => at > since);
-    return this.failures.length >= MAX_FAILURES;
+    return this.now() < this.lockedUntil;
+  }
+
+  private recordFailure() {
+    const now = this.now();
+    this.failures = this.failures.filter((at) => at > now - LOCK_WINDOW_MS);
+    this.failures.push(now);
+    if (this.failures.length >= MAX_FAILURES) {
+      this.lockedUntil = now + LOCK_WINDOW_MS;
+      this.failures = [];
+    }
   }
 
   private async answerApproval(req: IncomingMessage, res: ServerResponse) {
@@ -395,7 +435,7 @@ export class OAuthServer {
       return;
     }
     if (!sameText(form.get("password") ?? "", this.settings.ownerPassword)) {
-      this.failures.push(this.now());
+      this.recordFailure();
       audit(this.sink, "oauth_wrong_password", { client: client.id });
       again("Wrong password.");
       return;
@@ -405,6 +445,7 @@ export class OAuthServer {
       again("Pick a role from the list.");
       return;
     }
+    this.failures = [];
     this.pending.delete(requestId);
     const code = randomToken();
     this.codes.set(hashSecret(code), {
@@ -422,16 +463,23 @@ export class OAuthServer {
   private authenticateClient(req: IncomingMessage, form: URLSearchParams): OAuthClient | undefined {
     let id = form.get("client_id") ?? undefined;
     let secret = form.get("client_secret") ?? undefined;
+    let used: AuthMethod = secret ? "client_secret_post" : "none";
     const basic = /^Basic\s+(\S+)$/i.exec(req.headers.authorization ?? "");
     if (basic?.[1]) {
       const decoded = Buffer.from(basic[1], "base64").toString("utf8");
       const split = decoded.indexOf(":");
       if (split < 0) return undefined;
-      id = decodeURIComponent(decoded.slice(0, split));
-      secret = decodeURIComponent(decoded.slice(split + 1));
+      try {
+        id = decodeURIComponent(decoded.slice(0, split));
+        secret = decodeURIComponent(decoded.slice(split + 1));
+      } catch {
+        return undefined;
+      }
+      used = "client_secret_basic";
     }
     const client = this.client(id ?? "");
-    if (!client) return undefined;
+    // The client must send its secret the way it registered, and a public client sends none.
+    if (!client || used !== client.authMethod) return undefined;
     if (client.secretHash === null) return client;
     if (!secret || !sameText(hashSecret(secret), client.secretHash)) return undefined;
     return client;
@@ -487,7 +535,9 @@ export class OAuthServer {
   }
 
   private refresh(res: ServerResponse, client: OAuthClient, form: URLSearchParams) {
-    const result = this.store.refresh(client.id, form.get("refresh_token") ?? "");
+    const result = this.store.refresh(client.id, form.get("refresh_token") ?? "", (role) =>
+      this.roles().includes(role),
+    );
     if (!result.ok) {
       if (result.reason === "reused")
         audit(this.sink, "oauth_refresh_reused", { client: client.id });
