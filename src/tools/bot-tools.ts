@@ -16,6 +16,7 @@ function view(task: Task) {
     id: task.id,
     title: task.title,
     mission: task.mission,
+    role: task.role,
     status: task.status,
     instructions: task.instructions,
     createdAt: task.createdAt,

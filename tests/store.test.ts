@@ -72,6 +72,10 @@ test("opens a 0.1.0 database and adds the delivery column", () => {
     ('t_nodate', 'vagas', 'a', 'b', NULL, 'dispatched', 'k-nodate', 'x', 'x', NULL, NULL, NULL)`);
   old.close();
   const upgraded = new TaskStore(path);
+  expect(upgraded.get("t_sent")?.role).toBeNull();
+  expect(upgraded.create({ ...input, clientKey: "k-role", role: "cacador" }).task.role).toBe(
+    "cacador",
+  );
   expect(upgraded.get("t_sent")?.delivery).toBe("sent");
   expect(upgraded.reserveDispatch("t_sent", {})).toEqual({ reason: "already_sent" });
   expect(upgraded.get("t_nodate")?.delivery).toBe("sent");
