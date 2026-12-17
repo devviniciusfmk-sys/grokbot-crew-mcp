@@ -32,6 +32,20 @@ jobs:
       - run: npm run build
       - run: npm run demo
 
+  browser:
+    # The setup page clicked through in the Chrome that GitHub's Ubuntu image already has.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run check:browser
+        env:
+          CHROME_PATH: /usr/bin/google-chrome
+
   docs:
     runs-on: ubuntu-latest
     steps:
