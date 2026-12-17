@@ -22,8 +22,8 @@ export const DEFAULT_CONFIG_FILE = "grokbot-crew.config.json";
 export interface BotConfig {
   /** Short name used in tools, like "vagas" or "qa". Lowercase. */
   name: string;
-  /** Token this bot sends to us as "Authorization: Bearer ...". */
-  token: string;
+  /** Token this bot sends to us as "Authorization: Bearer ...". Page bots have none: they sign in with OAuth. */
+  token?: string;
   /** Routine webhook from Grok Bot (Routine > Webhook). Optional: without it the bot only pulls. */
   webhookUrl?: string;
   webhookKey?: string;
@@ -31,6 +31,8 @@ export interface BotConfig {
   dispatch: boolean;
   /** Per-bot cap, checked on top of the global one. Undefined: only the global cap. */
   dailyLimit?: Limit;
+  /** true: added on the setup page and kept in the database, not in .env. */
+  fromPage?: boolean;
 }
 
 export interface Config {
@@ -70,7 +72,7 @@ export class ConfigError extends Error {
 }
 
 const TRUE_VALUES = new Set(["1", "true", "yes", "on"]);
-const BOT_NAME = /^[a-z][a-z0-9-]{0,31}$/;
+export const BOT_NAME = /^[a-z][a-z0-9-]{0,31}$/;
 export const MIN_TOKEN_LENGTH = 24;
 export const MIN_PASSWORD_LENGTH = 16;
 
@@ -151,7 +153,7 @@ function resolveTools(profile: Profile, switches: FileConfig["tools"]): Set<Admi
   return tools;
 }
 
-function requireToken(label: string, value: string | undefined): string {
+export function requireToken(label: string, value: string | undefined): string {
   const token = value?.trim() ?? "";
   if (token.length < MIN_TOKEN_LENGTH) {
     throw new ConfigError(`${label} must be set and have at least ${MIN_TOKEN_LENGTH} characters.`);
@@ -267,7 +269,9 @@ export function loadConfig(
     .split(",")
     .map((item) => item.trim().toLowerCase())
     .filter(Boolean);
-  if (names.length === 0) {
+  const oauth = loadOAuth(env);
+  // With OAuth on, bots can be added later on the setup page, so the list may start empty.
+  if (names.length === 0 && !oauth) {
     throw new ConfigError('GROKBOT_CREW_BOTS is empty. List your bots, like "vagas,qa".');
   }
   if (new Set(names).size !== names.length) {
@@ -313,6 +317,6 @@ export function loadConfig(
       : (file.dailyLimit ?? 20),
     configFile: path,
     webhookTimeoutMs: 10_000,
-    oauth: loadOAuth(env),
+    oauth,
   };
 }

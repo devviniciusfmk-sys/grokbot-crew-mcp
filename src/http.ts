@@ -3,9 +3,12 @@ import { Readable } from "node:stream";
 import type { ReadableStream as NodeReadableStream } from "node:stream/web";
 import { createMcpHandler } from "@modelcontextprotocol/server";
 import { bearerToken, identify, type Principal } from "./auth.js";
+import { BotRegistry } from "./bot-registry.js";
 import { OAuthServer } from "./oauth/server.js";
 import { OAuthStore } from "./oauth/store.js";
+import { OwnerGate } from "./owner-gate.js";
 import { buildServer } from "./server.js";
+import { loadPageBots, SetupServer } from "./setup/server.js";
 import type { ToolContext } from "./tools/context.js";
 import { SERVER_VERSION } from "./version.js";
 
@@ -52,7 +55,7 @@ function json(
   res.end(JSON.stringify(body));
 }
 
-/** HTTP front door: /healthz, and /mcp for both the orchestrator and the bots. */
+/** HTTP front door: /healthz, /mcp for the orchestrator and the bots, and with OAuth on, /setup. */
 export function createHttpServer(ctx: ToolContext): Server {
   const mcp = createMcpHandler(
     ({ authInfo }) => {
@@ -66,10 +69,21 @@ export function createHttpServer(ctx: ToolContext): Server {
     },
   );
 
-  const oauthStore = ctx.config.oauth ? new OAuthStore(ctx.config.dbPath) : undefined;
+  const settings = ctx.config.oauth;
+  const oauthStore = settings ? new OAuthStore(ctx.config.dbPath) : undefined;
+  // One gate for both pages, so wrong passwords count together.
+  const gate = settings ? new OwnerGate(settings.ownerPassword, ctx.now) : undefined;
+  const registry = settings
+    ? new BotRegistry(ctx.config.dbPath, settings.ownerPassword, ctx.now)
+    : undefined;
+  if (registry) loadPageBots(ctx.config, registry, ctx.audit);
   const oauth =
-    ctx.config.oauth && oauthStore
-      ? new OAuthServer(ctx.config, ctx.config.oauth, oauthStore, ctx.audit, ctx.now)
+    settings && oauthStore && gate
+      ? new OAuthServer(ctx.config, settings, oauthStore, gate, ctx.audit, ctx.now)
+      : undefined;
+  const setup =
+    settings && registry && gate
+      ? new SetupServer(ctx.config, settings, registry, gate, ctx.audit, ctx.now)
       : undefined;
 
   const server = createServer(async (req, res) => {
@@ -80,8 +94,9 @@ export function createHttpServer(ctx: ToolContext): Server {
     }
     try {
       if (oauth && (await oauth.handle(req, res, path))) return;
+      if (setup && (await setup.handle(req, res, path))) return;
     } catch (error) {
-      process.stderr.write(`oauth: ${error instanceof Error ? error.name : "unknown"}\n`);
+      process.stderr.write(`oauth/setup: ${error instanceof Error ? error.name : "unknown"}\n`);
       if (!res.headersSent) json(res, 500, { error: "internal error" });
       return;
     }
@@ -115,6 +130,9 @@ export function createHttpServer(ctx: ToolContext): Server {
       else res.end();
     }
   });
-  server.on("close", () => oauthStore?.close());
+  server.on("close", () => {
+    oauthStore?.close();
+    registry?.close();
+  });
   return server;
 }

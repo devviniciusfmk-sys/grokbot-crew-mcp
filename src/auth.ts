@@ -23,7 +23,7 @@ export function identify(config: Config, token: string | undefined): Principal |
   let found: Principal | undefined;
   if (same(token, config.adminToken)) found = { kind: "admin" };
   for (const bot of config.bots) {
-    if (same(token, bot.token)) found = { kind: "bot", bot: bot.name };
+    if (bot.token && same(token, bot.token)) found = { kind: "bot", bot: bot.name };
   }
   return found;
 }
