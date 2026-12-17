@@ -36,6 +36,7 @@ export async function triggerRoutine(
     task_id: task.id,
     title: task.title,
     mission: task.mission,
+    role: task.role,
     how_to_answer:
       "Call get_task with this task_id on the grokbot-crew MCP server, then report_progress while you work and complete_task when you finish.",
   };

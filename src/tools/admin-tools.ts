@@ -123,6 +123,13 @@ const dispatchFields = {
     .regex(/^M-\d{3}[a-z0-9-]*$/)
     .optional()
     .describe("Mission id, like M-016-vagas-semana."),
+  role: z
+    .string()
+    .regex(/^[a-z0-9-]{2,40}$/)
+    .optional()
+    .describe(
+      "What the bot acts as for this task, like cacador. Lets one bot and one routine serve several jobs.",
+    ),
 };
 
 /** Our own messages go back as they are. Anything else may carry outside text: name only, in the log. */

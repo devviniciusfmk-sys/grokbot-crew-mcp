@@ -60,7 +60,7 @@ stateDiagram-v2
 3. In **one transaction** it checks the task and books an attempt: a closed task, one already
    sent, one being sent right now, or one with an uncertain last send is refused; then the
    global and per-bot daily limits. The attempt is saved with `delivery = sending`.
-4. Only then it POSTs `{task_id, title, mission, how_to_answer}` to the bot's routine webhook
+4. Only then it POSTs `{task_id, title, mission, role, how_to_answer}` to the bot's routine webhook
    with `Authorization: Bearer <key>`. No instructions in the body, and redirects are refused.
 5. The answer sets `delivery`:
    - `200`: `sent`, the task moves to `dispatched`;

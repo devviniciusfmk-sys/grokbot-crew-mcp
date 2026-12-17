@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased (0.4.0)
+
+- `role` on a task (`dispatch_task`, `dispatch_many`): lower case letters, digits and dashes, up to 40.
+  It goes in the routine webhook body and shows in `get_task` and `my_tasks`, so one bot and one
+  routine can do several jobs. Old databases get the column on start.
+
 ## Unreleased (0.3.0)
 
 - Optional OAuth 2.1 sign-in, so Grok Bot can connect without a pasted token: resource and

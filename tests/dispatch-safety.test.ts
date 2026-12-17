@@ -74,12 +74,13 @@ describe("limits and duplicates (M-016 review)", () => {
 });
 
 describe("what goes out and what comes back", () => {
-  test("the webhook body has exactly the id, title, mission and how to answer", async () => {
+  test("the webhook body has exactly the id, title, mission, role and how to answer", async () => {
     board = await startBoard();
     await dispatch({ mission: "M-016-x" });
     expect(Object.keys(board.webhook.calls[0]?.body ?? {}).sort()).toEqual([
       "how_to_answer",
       "mission",
+      "role",
       "task_id",
       "title",
     ]);

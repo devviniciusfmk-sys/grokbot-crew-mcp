@@ -10,6 +10,7 @@ export interface DispatchInput {
   title: string;
   instructions: string;
   mission?: string | undefined;
+  role?: string | undefined;
   clientKey?: string | undefined;
   /** After an uncertain delivery, send again anyway. The bot may then run twice. */
   confirmResend?: boolean | undefined;
@@ -79,6 +80,7 @@ export async function dispatchToBot(
     title: input.title,
     instructions: input.instructions,
     mission: input.mission,
+    role: input.role,
     clientKey,
   });
   if (task.bot !== bot.name) {

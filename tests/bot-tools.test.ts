@@ -99,6 +99,20 @@ test("a closed task cannot be completed twice", async () => {
   expect(board.store.get(vagasTask.id)?.result).toBe("site was down");
 });
 
+test("the bot sees the role of its task", async () => {
+  board = await startBoard();
+  const admin = await board.connect(ADMIN);
+  const sent = jsonOf(
+    await admin.callTool({
+      name: "dispatch_task",
+      arguments: { bot: "qa", title: "study it", instructions: "do it", role: "mecanico" },
+    }),
+  ).task;
+  const bot = await board.connect(QA);
+  const data = jsonOf(await bot.callTool({ name: "get_task", arguments: { id: sent.id } }));
+  expect(data.role).toBe("mecanico");
+});
+
 test("a bot without webhook pulls its queued work", async () => {
   const { qaTask } = await seed();
   const bot = await board.connect(QA);

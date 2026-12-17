@@ -22,6 +22,8 @@ export interface Task {
   title: string;
   instructions: string;
   mission: string | null;
+  /** What the bot should act as for this task, like "cacador". Free text, null when not set. */
+  role: string | null;
   status: TaskStatus;
   clientKey: string;
   createdAt: string;
@@ -56,6 +58,7 @@ export interface NewTask {
   title: string;
   instructions: string;
   mission?: string | undefined;
+  role?: string | undefined;
   clientKey: string;
 }
 
@@ -65,6 +68,7 @@ interface TaskRow {
   title: string;
   instructions: string;
   mission: string | null;
+  role: string | null;
   status: TaskStatus;
   client_key: string;
   created_at: string;
@@ -113,6 +117,7 @@ function toTask(row: TaskRow): Task {
     title: row.title,
     instructions: row.instructions,
     mission: row.mission,
+    role: row.role,
     status: row.status,
     clientKey: row.client_key,
     createdAt: row.created_at,
@@ -148,6 +153,9 @@ export class TaskStore {
     const columns = this.db.prepare("PRAGMA table_info(tasks)").all() as unknown as {
       name: string;
     }[];
+    if (!columns.some((column) => column.name === "role")) {
+      this.db.exec("ALTER TABLE tasks ADD COLUMN role TEXT");
+    }
     if (!columns.some((column) => column.name === "delivery")) {
       this.db.exec(`ALTER TABLE tasks ADD COLUMN delivery TEXT;
         UPDATE tasks SET delivery = 'sent' WHERE dispatched_at IS NOT NULL OR status = 'dispatched';`);
@@ -170,8 +178,8 @@ export class TaskStore {
     const id = `t_${randomBytes(6).toString("hex")}`;
     this.db
       .prepare(
-        `INSERT INTO tasks (id, bot, title, instructions, mission, status, client_key, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, 'queued', ?, ?, ?)`,
+        `INSERT INTO tasks (id, bot, title, instructions, mission, role, status, client_key, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?)`,
       )
       .run(
         id,
@@ -179,6 +187,7 @@ export class TaskStore {
         input.title,
         input.instructions,
         input.mission ?? null,
+        input.role ?? null,
         input.clientKey,
         at,
         at,

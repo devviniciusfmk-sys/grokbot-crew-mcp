@@ -104,3 +104,15 @@
   list, not even an error. The first refused try shows the address so I can add it after checking.
   `/register` is off by default.
 - **Cost:** the first connection fails once, and I restart the server after adding Grok's address.
+
+## D-014 A role on the task, so one bot can do several jobs
+
+- **Context:** each bot needs its own routine and its own webhook key. For three research jobs
+  that meant three routines, three keys and three terminal steps, which a non-technical user
+  can't be asked to repeat.
+- **Decision:** `dispatch_task` takes an optional `role` (`cacador`, `mecanico`, ...). It goes in
+  the webhook body and in what the bot reads with `get_task`. One bot, one routine, one key; the
+  routine reads the role and acts as that job. The instructions still travel only through
+  `get_task`.
+- **Cost:** the role is plain text the bot has to follow, not something the server enforces.
+  A page to add bots without editing `.env` is still missing, and is the next step.

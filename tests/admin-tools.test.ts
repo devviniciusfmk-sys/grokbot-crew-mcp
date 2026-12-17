@@ -79,6 +79,27 @@ describe("dispatch_task", () => {
     });
   });
 
+  test("a role travels in the webhook and is saved on the task", async () => {
+    board = await startBoard();
+    const admin = await board.connect(ADMIN);
+    const data = jsonOf(
+      await admin.callTool({ name: "dispatch_task", arguments: { ...job, role: "cacador" } }),
+    );
+    expect(board.webhook.calls[0]?.body).toMatchObject({ role: "cacador" });
+    expect(board.store.get(data.task.id)?.role).toBe("cacador");
+  });
+
+  test("a role with spaces or capitals is refused", async () => {
+    board = await startBoard();
+    const admin = await board.connect(ADMIN);
+    const bad = await admin.callTool({
+      name: "dispatch_task",
+      arguments: { ...job, role: "Cacador de dores" },
+    });
+    expect(isError(bad)).toBe(true);
+    expect(board.webhook.calls).toHaveLength(0);
+  });
+
   test("the same clientKey never creates a second task or a second run", async () => {
     board = await startBoard();
     const admin = await board.connect(ADMIN);

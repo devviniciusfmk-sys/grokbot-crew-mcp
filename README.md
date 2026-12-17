@@ -176,6 +176,9 @@ What the orchestrator sends and gets back (real output from a local run, trimmed
             "delivery": "sent", "dispatchedAt": "2026-12-16T19:52:49.274Z" } }
 ```
 
+Add `"role": "cacador"` to a dispatch when one bot and one routine do several jobs; the routine
+reads the role from the webhook body or from `get_task` and acts as that job.
+
 The webhook body the bot's routine receives. The instructions are not in it: the bot reads
 them with `get_task` and its own token, so they never travel through the webhook.
 
@@ -184,6 +187,7 @@ them with `get_task` and its own token, so they never travel through the webhook
   "task_id": "t_6cda59556b04",
   "title": "Find junior roles this week",
   "mission": "M-016-vagas",
+  "role": null,
   "how_to_answer": "Call get_task with this task_id on the grokbot-crew MCP server, then report_progress while you work and complete_task when you finish."
 }
 ```
