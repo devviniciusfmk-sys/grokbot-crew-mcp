@@ -5,6 +5,11 @@
 - `role` on a task (`dispatch_task`, `dispatch_many`): lower case letters, digits and dashes, up to 40.
   It goes in the routine webhook body and shows in `get_task` and `my_tasks`, so one bot and one
   routine can do several jobs. Old databases get the column on start.
+- Setup page at `/setup` (only with OAuth on): sign in with the owner password and add, change or
+  remove bots in the browser, no `.env` edit and no restart. The webhook key is saved encrypted
+  (AES-256-GCM, key from the owner password). Bots from `.env` show there but stay read-only.
+- With OAuth on, `GROKBOT_CREW_BOTS` may be empty: every bot can come from the setup page.
+- The approval page and the setup page share one password lock (5 wrong tries, 15 minutes).
 
 ## Unreleased (0.3.0)
 

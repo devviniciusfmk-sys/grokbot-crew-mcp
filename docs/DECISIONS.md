@@ -116,3 +116,17 @@
   `get_task`.
 - **Cost:** the role is plain text the bot has to follow, not something the server enforces.
   A page to add bots without editing `.env` is still missing, and is the next step.
+
+## D-015 Add bots on a page, not only in .env
+
+- **Context:** adding a bot meant editing `.env`, restarting the service and running terminal
+  commands. In the first real test that took many steps, and keys were easy to paste in the
+  wrong place. A non-technical user can't do it.
+- **Decision:** a `/setup` page behind the owner password, only when OAuth is on. It adds,
+  changes and removes bots and applies the change at once. The bots live in the same SQLite file,
+  with the webhook key sealed by a key made from the owner password. Page bots sign in with
+  OAuth, so there is no bot token to copy. Bots in `.env` stay read-only on the page and win on a
+  name clash, so the page can't take over a bot set up by hand.
+- **Cost:** the owner password now also protects the webhook keys, so changing it means saving
+  each page bot again with its key. Sessions live in memory: a restart signs the owner out.
+  Per-bot daily limits are still only in the config file, for `.env` bots.

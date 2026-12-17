@@ -153,6 +153,13 @@ Grok Bot can also connect with a sign-in page instead of a token (OAuth, optiona
 
 How to turn it on and what to type in Grok's form: [docs/SETUP.md](docs/SETUP.md#option-a-oauth-no-token-to-copy).
 
+With OAuth on, there is also a setup page at `/setup`. I sign in with the owner password and add
+a bot there: name, the routine's webhook URL and key, and whether the orchestrator may send it
+tasks. It works at once, without touching `.env` or restarting. Bots from `.env` show up too, but
+I change those in `.env`.
+
+![setup page](docs/screenshots/setup-page.png)
+
 Connect Claude Code to it:
 
 ```bash
@@ -286,6 +293,10 @@ Those fixes came in through a pull request, and since then every change does.
 
 OAuth came later the same day. When I tried to add the server in Grok Bot, it asked for OAuth
 credentials, and I didn't want to copy tokens by hand, so I asked for a sign-in page.
+
+The setup page came after the first real test with a Grok Bot. Adding one bot took an `.env`
+edit, a restart and a few terminal commands, and I want to hand this to people who don't use a
+terminal. So I asked for a page where a bot is added with a form.
 
 ## Roadmap
 

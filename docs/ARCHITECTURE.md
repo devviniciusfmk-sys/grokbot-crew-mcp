@@ -107,3 +107,30 @@ lock live in memory, so a restart means signing in again and also clears the loc
 
 The redirect must be on the owner's exact allow list, also for errors: a request with an
 address off the list gets a 400 page, never a 302. `/register` is off unless the owner opens it.
+
+## Setup page
+
+Only with OAuth on, because it uses the same owner password. `/setup` asks for the password,
+then shows every bot and a form to add or change one.
+
+```mermaid
+flowchart LR
+    O[Owner browser] -- password --> G[OwnerGate<br/>5 tries / 15 min]
+    G -- session cookie + CSRF token --> S[SetupServer]
+    S -- save / remove --> R[(page_bots table<br/>key sealed with AES-256-GCM)]
+    S -- same object --> C[config.bots in memory]
+    C --> D[dispatch_task, OAuth roles, list_bots]
+```
+
+- A saved bot goes into `config.bots` right away, so dispatch, `list_bots` and the roles on the
+  approval page see it without a restart. On start, the saved bots are loaded again. A name that
+  is in `.env` wins and the page bot is skipped (logged as `setup_bot_skipped`).
+- Page bots have no static token. They connect with "Sign in" and the role `bot:<name>`.
+  Removing a bot ends its OAuth access at once, because a token only works for a bot that exists.
+- The webhook key is sealed with AES-256-GCM. The key for that comes from the owner password with
+  scrypt and a random salt kept in `page_meta`. If the owner password changes, old keys can't be
+  read: the bot only pulls and the page asks to save it again with its key.
+- The session lives in memory (30 minutes, cookie `HttpOnly`, `SameSite=Strict`, `Path=/setup`,
+  `Secure` on https). Every form carries a CSRF token, and a POST with an `Origin` from another
+  site is refused. The page never shows a key or the full webhook URL, only its host.
+- The approval page and the setup page share one `OwnerGate`, so wrong passwords count together.
