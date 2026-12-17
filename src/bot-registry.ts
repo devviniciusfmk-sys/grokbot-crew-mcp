@@ -37,6 +37,10 @@ CREATE TABLE IF NOT EXISTS page_meta (
 );
 `;
 
+function boundTo(bot: string, url: string): Buffer {
+  return Buffer.from(`${bot}\n${url}`, "utf8");
+}
+
 interface Row {
   name: string;
   webhook_url: string | null;
@@ -78,18 +82,24 @@ export class BotRegistry {
     return salt;
   }
 
-  private seal(plain: string): string {
+  /**
+   * The key is sealed together with the bot name and the webhook URL (GCM associated data),
+   * so a saved key only opens for the same bot and the same destination.
+   */
+  private seal(plain: string, bot: string, url: string): string {
     const iv = randomBytes(12);
     const cipher = createCipheriv("aes-256-gcm", this.key, iv);
+    cipher.setAAD(boundTo(bot, url));
     const body = Buffer.concat([cipher.update(plain, "utf8"), cipher.final()]);
     return [iv, cipher.getAuthTag(), body].map((part) => part.toString("base64")).join(".");
   }
 
-  private open(sealed: string): string | null {
+  private open(sealed: string, bot: string, url: string): string | null {
     const [iv, tag, body] = sealed.split(".").map((part) => Buffer.from(part, "base64"));
     if (!iv || !tag || !body) return null;
     try {
       const decipher = createDecipheriv("aes-256-gcm", this.key, iv);
+      decipher.setAAD(boundTo(bot, url));
       decipher.setAuthTag(tag);
       return Buffer.concat([decipher.update(body), decipher.final()]).toString("utf8");
     } catch {
@@ -98,7 +108,10 @@ export class BotRegistry {
   }
 
   private toBot(row: Row): PageBot {
-    const webhookKey = row.webhook_key ? this.open(row.webhook_key) : null;
+    const webhookKey =
+      row.webhook_key && row.webhook_url
+        ? this.open(row.webhook_key, row.name, row.webhook_url)
+        : null;
     return {
       name: row.name,
       webhookUrl: row.webhook_url,
@@ -134,7 +147,9 @@ export class BotRegistry {
       .run(
         bot.name,
         bot.webhookUrl,
-        bot.webhookKey ? this.seal(bot.webhookKey) : null,
+        bot.webhookKey && bot.webhookUrl
+          ? this.seal(bot.webhookKey, bot.name, bot.webhookUrl)
+          : null,
         bot.dispatch ? 1 : 0,
         at,
         at,

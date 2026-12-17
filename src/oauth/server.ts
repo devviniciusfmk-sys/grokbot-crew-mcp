@@ -123,6 +123,17 @@ export class OAuthServer {
     return ["admin", ...this.config.bots.map((bot) => `bot:${bot.name}`)];
   }
 
+  /** Ends every sign-in of a role: stored tokens and codes not yet exchanged. */
+  revokeRole(role: string): number {
+    for (const [key, code] of this.codes) if (code.role === role) this.codes.delete(key);
+    return this.store.revokeRole(role);
+  }
+
+  /** On start: tokens of bots that are gone (removed while the server was off) are deleted. */
+  dropUnknownRoles(): number {
+    return this.store.revokeUnknownRoles(this.roles());
+  }
+
   /** Who holds this OAuth access token. A bot removed from the config loses access. */
   principalFor(token: string | undefined): Principal | undefined {
     if (!token) return undefined;

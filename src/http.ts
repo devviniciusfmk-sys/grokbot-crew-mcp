@@ -2,6 +2,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { Readable } from "node:stream";
 import type { ReadableStream as NodeReadableStream } from "node:stream/web";
 import { createMcpHandler } from "@modelcontextprotocol/server";
+import { audit } from "./audit.js";
 import { bearerToken, identify, type Principal } from "./auth.js";
 import { BotRegistry } from "./bot-registry.js";
 import { OAuthServer } from "./oauth/server.js";
@@ -82,6 +83,8 @@ export function createHttpServer(ctx: ToolContext): Server {
     settings && oauthStore && gate
       ? new OAuthServer(ctx.config, settings, oauthStore, gate, ctx.audit, ctx.now)
       : undefined;
+  const dropped = oauth?.dropUnknownRoles() ?? 0;
+  if (dropped > 0) audit(ctx.audit, "oauth_unknown_roles_revoked", { tokens: dropped });
   const setup =
     settings && registry && gate
       ? new SetupServer(
@@ -90,8 +93,11 @@ export function createHttpServer(ctx: ToolContext): Server {
           registry,
           gate,
           ctx.audit,
-          baseLimit,
-          () => ctx.store.dispatchesToday(),
+          {
+            baseLimit,
+            usedToday: () => ctx.store.dispatchesToday(),
+            revokeRole: (role) => oauth?.revokeRole(role) ?? 0,
+          },
           ctx.now,
         )
       : undefined;

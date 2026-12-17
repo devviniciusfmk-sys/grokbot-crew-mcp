@@ -1,6 +1,8 @@
+import { createHash, randomBytes } from "node:crypto";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, test } from "vitest";
 import type { OAuthConfig } from "../src/config.js";
 import { ADMIN, type Board, jsonOf, startBoard } from "./support/board.js";
@@ -42,11 +44,27 @@ function post(path: string, fields: Record<string, string>, headers: Record<stri
   });
 }
 
+/** Opens the sign-in page and returns its one-time form value and the matching cookie. */
+async function loginForm() {
+  const response = await fetch(at("/setup"));
+  const page = await response.text();
+  const login = /name="login" value="([^"]+)"/.exec(page)?.[1] ?? "";
+  const cookie = (response.headers.get("set-cookie") ?? "").split(";")[0] ?? "";
+  expect(login).not.toBe("");
+  return { login, cookie };
+}
+
+/** Sends the sign-in form the way a browser does: open the page, then post it. */
+async function login(password: string, headers: Record<string, string> = {}) {
+  const form = await loginForm();
+  return post("/setup/login", { login: form.login, password }, { cookie: form.cookie, ...headers });
+}
+
 /** Signs in and returns the cookie and the CSRF token from the page. */
 async function signIn() {
-  const login = await post("/setup/login", { password: PASSWORD });
-  expect(login.status).toBe(303);
-  const cookie = (login.headers.get("set-cookie") ?? "").split(";")[0] ?? "";
+  const response = await login(PASSWORD);
+  expect(response.status).toBe(303);
+  const cookie = (response.headers.get("set-cookie") ?? "").split(";")[0] ?? "";
   const page = await (await fetch(at("/setup"), { headers: { cookie } })).text();
   const csrf = /name="csrf" value="([^"]+)"/.exec(page)?.[1] ?? "";
   expect(csrf).not.toBe("");
@@ -87,26 +105,26 @@ describe("setup page sign-in", () => {
 
   test("a wrong password is refused and logged without the password", async () => {
     board = await startWithSetup();
-    const response = await post("/setup/login", { password: "not-the-password-at-all" });
+    const response = await login("not-the-password-at-all");
     expect(response.status).toBe(401);
-    expect(response.headers.get("set-cookie")).toBeNull();
+    expect(response.headers.get("set-cookie") ?? "").not.toMatch(/(^|, )crew_setup=/);
     expect(board.auditLines.join("\n")).toContain("setup_wrong_password");
     expect(board.auditLines.join("\n")).not.toContain("not-the-password-at-all");
   });
 
   test("five wrong passwords lock the setup page and the approval page together", async () => {
     board = await startWithSetup();
-    for (let i = 0; i < 5; i++) await post("/setup/login", { password: `wrong-${i}` });
-    const locked = await post("/setup/login", { password: PASSWORD });
+    for (let i = 0; i < 5; i++) await login(`wrong-${i}`);
+    const locked = await login(PASSWORD);
     expect(locked.status).toBe(429);
     board.tick(15 * 60 * 1000 + 1);
-    expect((await post("/setup/login", { password: PASSWORD })).status).toBe(303);
+    expect((await login(PASSWORD)).status).toBe(303);
   });
 
   test("the session cookie is HttpOnly, SameSite=Strict and only for /setup", async () => {
     board = await startWithSetup();
-    const login = await post("/setup/login", { password: PASSWORD });
-    const cookie = login.headers.get("set-cookie") ?? "";
+    const response = await login(PASSWORD);
+    const cookie = response.headers.get("set-cookie") ?? "";
     expect(cookie).toContain("HttpOnly");
     expect(cookie).toContain("SameSite=Strict");
     expect(cookie).toContain("Path=/setup");
@@ -114,10 +132,60 @@ describe("setup page sign-in", () => {
 
   test("a form sent from another site is refused", async () => {
     board = await startWithSetup();
+    const response = await login(PASSWORD, { origin: "https://evil.example" });
+    expect(response.status).toBe(403);
+  });
+
+  test('a form with Origin "null" is refused, and our pages make browsers send the real one', async () => {
+    board = await startWithSetup();
+    expect((await login(PASSWORD, { origin: "null" })).status).toBe(403);
+    const page = await fetch(at("/setup"));
+    // no-referrer would make browsers send Origin: null on our own form.
+    expect(page.headers.get("referrer-policy")).toBe("same-origin");
+    expect((await login(PASSWORD, { origin: new URL(board.url).origin })).status).toBe(303);
+  });
+
+  test("the sign-in form needs its one-time value, from the same browser, only once", async () => {
+    board = await startWithSetup();
+    expect((await post("/setup/login", { password: PASSWORD })).status).toBe(403);
+    const form = await loginForm();
+    const other = await loginForm();
+    const mixed = await post(
+      "/setup/login",
+      { login: form.login, password: PASSWORD },
+      { cookie: other.cookie },
+    );
+    expect(mixed.status).toBe(403);
+    // The mixed try used the value up, so the right cookie no longer helps.
+    const reused = await post(
+      "/setup/login",
+      { login: form.login, password: PASSWORD },
+      { cookie: form.cookie },
+    );
+    expect(reused.status).toBe(403);
+    const fresh = await loginForm();
+    const ok = await post(
+      "/setup/login",
+      { login: fresh.login, password: PASSWORD },
+      { cookie: fresh.cookie },
+    );
+    expect(ok.status).toBe(303);
+    const again = await post(
+      "/setup/login",
+      { login: fresh.login, password: PASSWORD },
+      { cookie: fresh.cookie },
+    );
+    expect(again.status).toBe(403);
+  });
+
+  test("the sign-in form expires after 10 minutes", async () => {
+    board = await startWithSetup();
+    const form = await loginForm();
+    board.tick(10 * 60 * 1000 + 1);
     const response = await post(
       "/setup/login",
-      { password: PASSWORD },
-      { origin: "https://evil.example" },
+      { login: form.login, password: PASSWORD },
+      { cookie: form.cookie },
     );
     expect(response.status).toBe(403);
   });
@@ -130,10 +198,12 @@ describe("setup page sign-in", () => {
     expect(botNames()).not.toContain("dores");
   });
 
-  test("the session ends after 30 minutes without use", async () => {
+  test("the session ends 30 minutes after sign-in, even when used, like its cookie", async () => {
     board = await startWithSetup();
     const session = await signIn();
-    board.tick(30 * 60 * 1000 + 1);
+    board.tick(29 * 60 * 1000);
+    await fetch(at("/setup"), { headers: { cookie: session.cookie } });
+    board.tick(60 * 1000 + 1);
     expect((await addDores(session)).status).toBe(403);
   });
 
@@ -316,8 +386,8 @@ describe("page bots after a restart", () => {
     board = await startWithSetup(dbPath, { ownerPassword: "a-brand-new-owner-password-123" });
     const dores = board.config.bots.find((bot) => bot.name === "dores");
     expect(dores?.webhookUrl).toBeUndefined();
-    const login = await post("/setup/login", { password: "a-brand-new-owner-password-123" });
-    const cookie = (login.headers.get("set-cookie") ?? "").split(";")[0] ?? "";
+    const response = await login("a-brand-new-owner-password-123");
+    const cookie = (response.headers.get("set-cookie") ?? "").split(";")[0] ?? "";
     const page = await (await fetch(at("/setup"), { headers: { cookie } })).text();
     expect(page).toContain("Save the bot again with its key");
   });
@@ -406,5 +476,166 @@ describe("daily limit on the page", () => {
     expect(session.page).toContain("set on this page");
     await setLimit(session, { action: "reset" });
     expect(board.config.dailyDispatchLimit).toBe(20);
+  });
+});
+
+describe("the saved key stays with its destination", () => {
+  test("changing the webhook URL needs the key for the new URL", async () => {
+    board = await startWithSetup();
+    const session = await signIn();
+    await addDores(session);
+    const moved = await addDores(session, {
+      webhook_url: "https://other.example/hook",
+      webhook_key: "",
+    });
+    expect(moved.status).toBe(400);
+    const page = await moved.text();
+    expect(page).toContain("The webhook URL changed");
+    // The address the owner typed is not echoed back.
+    expect(page).not.toContain("other.example/hook");
+    const dores = board.config.bots.find((bot) => bot.name === "dores");
+    expect(dores?.webhookUrl).toBe(board.webhook.url);
+  });
+
+  test("a URL with a user or password in it is refused", async () => {
+    board = await startWithSetup();
+    const response = await addDores(await signIn(), {
+      webhook_url: "https://user:secret@hooks.example/x",
+    });
+    expect(response.status).toBe(400);
+    expect(await response.text()).toContain("must not have a user or password");
+  });
+
+  test("a key moved to another address in the database can't be opened", async () => {
+    const dbPath = join(mkdtempSync(join(tmpdir(), "crew-bound-")), "crew.db");
+    board = await startWithSetup(dbPath);
+    await addDores(await signIn());
+    await board.close();
+    board = undefined as never;
+
+    const db = new DatabaseSync(dbPath);
+    db.prepare("UPDATE page_bots SET webhook_url = ? WHERE name = 'dores'").run(
+      "https://attacker.example/hook",
+    );
+    db.close();
+
+    board = await startWithSetup(dbPath);
+    const dores = board.config.bots.find((bot) => bot.name === "dores");
+    expect(dores?.webhookUrl).toBeUndefined();
+    expect(dores?.webhookKey).toBeUndefined();
+  });
+});
+
+describe("removing a bot ends its sign-ins", () => {
+  const REDIRECT = "http://localhost:4000/callback";
+
+  async function approveAs(role: string) {
+    const verifier = randomBytes(32).toString("base64url");
+    const challenge = createHash("sha256").update(verifier).digest("base64url");
+    const url = new URL("/authorize", board.url);
+    url.search = new URLSearchParams({
+      response_type: "code",
+      client_id: "grokbot-crew",
+      redirect_uri: REDIRECT,
+      code_challenge: challenge,
+      code_challenge_method: "S256",
+    }).toString();
+    const page = await (await fetch(url)).text();
+    const requestId = /name="request_id" value="([^"]+)"/.exec(page)?.[1] ?? "";
+    const approved = await post("/authorize", {
+      request_id: requestId,
+      action: "approve",
+      role,
+      password: PASSWORD,
+    });
+    expect(approved.status).toBe(302);
+    const code = new URL(approved.headers.get("location") ?? "").searchParams.get("code") ?? "";
+    return { code, verifier };
+  }
+
+  const exchange = (code: string, verifier: string) =>
+    post("/token", {
+      grant_type: "authorization_code",
+      client_id: "grokbot-crew",
+      code,
+      redirect_uri: REDIRECT,
+      code_verifier: verifier,
+    });
+
+  const mcpStatus = async (accessToken: string) =>
+    (
+      await fetch(board.url, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          "Content-Type": "application/json",
+          Accept: "application/json, text/event-stream",
+        },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+      })
+    ).status;
+
+  async function removeDores(session: { cookie: string; csrf: string }) {
+    const response = await post(
+      "/setup/bots/remove",
+      { csrf: session.csrf, name: "dores" },
+      { cookie: session.cookie },
+    );
+    expect(response.status).toBe(303);
+  }
+
+  test("a new bot with the same name does not get the old tokens", async () => {
+    board = await startWithSetup();
+    const session = await signIn();
+    await addDores(session);
+    const { code, verifier } = await approveAs("bot:dores");
+    const tokens = (await (await exchange(code, verifier)).json()) as {
+      access_token: string;
+      refresh_token: string;
+    };
+    expect(await mcpStatus(tokens.access_token)).not.toBe(401);
+
+    await removeDores(session);
+    await addDores(session);
+
+    expect(await mcpStatus(tokens.access_token)).toBe(401);
+    const refreshed = await post("/token", {
+      grant_type: "refresh_token",
+      client_id: "grokbot-crew",
+      refresh_token: tokens.refresh_token,
+    });
+    expect(refreshed.status).toBe(400);
+    expect(board.auditLines.join("\n")).toContain('"tokensRevoked":2');
+  });
+
+  test("a code approved before the removal can't be used after", async () => {
+    board = await startWithSetup();
+    const session = await signIn();
+    await addDores(session);
+    const { code, verifier } = await approveAs("bot:dores");
+    await removeDores(session);
+    await addDores(session);
+    expect((await exchange(code, verifier)).status).toBe(400);
+  });
+
+  test("on start, tokens of bots that are gone are deleted", async () => {
+    const dbPath = join(mkdtempSync(join(tmpdir(), "crew-roles-")), "crew.db");
+    board = await startWithSetup(dbPath);
+    const session = await signIn();
+    await addDores(session);
+    const { code, verifier } = await approveAs("bot:dores");
+    const tokens = (await (await exchange(code, verifier)).json()) as { access_token: string };
+    await board.close();
+    board = undefined as never;
+
+    // The bot disappears while the server is off (row deleted by hand).
+    const db = new DatabaseSync(dbPath);
+    db.prepare("DELETE FROM page_bots WHERE name = 'dores'").run();
+    db.close();
+
+    board = await startWithSetup(dbPath);
+    expect(board.auditLines.join("\n")).toContain("oauth_unknown_roles_revoked");
+    await addDores(await signIn());
+    expect(await mcpStatus(tokens.access_token)).toBe(401);
   });
 });

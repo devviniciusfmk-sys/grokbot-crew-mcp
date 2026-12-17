@@ -92,13 +92,14 @@ function limitSection(limit: LimitInfo, csrf: string): string {
 </form>`;
 }
 
-export function loginPage(error?: string): string {
+export function loginPage(loginToken: string, error?: string): string {
   return layout(
     "grokbot-crew setup",
     `<h1>grokbot-crew setup</h1>
 <p>Add and change your bots here, no terminal needed.</p>
 ${error ? `<p class="error">${html(error)}</p>` : ""}
 <form method="post" action="/setup/login">
+<input type="hidden" name="login" value="${html(loginToken)}">
 <label for="password">Owner password</label>
 <input id="password" name="password" type="password" autocomplete="current-password" required>
 <div class="row"><button class="ok">Sign in</button></div>

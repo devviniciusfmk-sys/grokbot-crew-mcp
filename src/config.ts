@@ -173,6 +173,9 @@ export function checkWebhookUrl(label: string, raw: string): string {
   if (url.protocol !== "https:" && !(local && url.protocol === "http:")) {
     throw new ConfigError(`${label} must use https.`);
   }
+  if (url.username || url.password) {
+    throw new ConfigError(`${label} must not have a user or password in it. Use the webhook key.`);
+  }
   return url.toString();
 }
 
