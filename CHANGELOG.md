@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased (0.4.0)
+## 0.4.0 - 2026-12-17
 
 - `role` on a task (`dispatch_task`, `dispatch_many`): lower case letters, digits and dashes, up to 40.
   It goes in the routine webhook body and shows in `get_task` and `my_tasks`, so one bot and one
@@ -23,7 +23,7 @@
 - With OAuth on, `GROKBOT_CREW_BOTS` may be empty: every bot can come from the setup page.
 - The approval page and the setup page share one password lock (5 wrong tries, 15 minutes).
 
-## Unreleased (0.3.0)
+## 0.3.0 - 2026-12-16
 
 - Optional OAuth 2.1 sign-in, so Grok Bot can connect without a pasted token: resource and
   authorization server metadata, dynamic client registration, an approval page with role choice

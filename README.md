@@ -140,7 +140,7 @@ To run the real server:
 cp .env.example .env          # fill the tokens: openssl rand -hex 32
 npm run build
 node --env-file=.env dist/index.js
-# grokbot-crew-mcp 0.3.0 on http://127.0.0.1:8787/mcp (2 bots, profile readonly, daily limit 20)
+# grokbot-crew-mcp 0.4.0 on http://127.0.0.1:8787/mcp (2 bots, profile readonly, daily limit 20)
 ```
 
 It listens on `127.0.0.1` by default. Grok Bot runs in xAI's cloud, so to reach it you put
