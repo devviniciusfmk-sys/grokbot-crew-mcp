@@ -130,6 +130,11 @@
 - **Cost:** the owner password now also protects the webhook keys, so changing it means saving
   each page bot again with its key. Sessions live in memory: a restart signs the owner out.
   Per-bot daily limits are still only in the config file, for `.env` bots.
+- **After review (Codex):** four fixes before merge. The real form got a 403 because
+  `no-referrer` made browsers send `Origin: null`; a saved key could follow a changed URL;
+  removing a bot left its OAuth tokens for a new bot with the same name; the sign-in form had no
+  CSRF value. All fixed with tests, plus a real-browser check in CI, since the unit tests could
+  not see the first bug.
 
 ## D-016 The daily limit can be changed on the setup page, and the page wins
 

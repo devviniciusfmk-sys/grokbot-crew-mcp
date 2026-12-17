@@ -126,13 +126,20 @@ flowchart LR
   approval page see it without a restart. On start, the saved bots are loaded again. A name that
   is in `.env` wins and the page bot is skipped (logged as `setup_bot_skipped`).
 - Page bots have no static token. They connect with "Sign in" and the role `bot:<name>`.
-  Removing a bot ends its OAuth access at once, because a token only works for a bot that exists.
+  Removing a bot deletes the OAuth tokens of that role and drops its codes not yet exchanged, so
+  a new bot with the same name starts with no sign-ins. On start, tokens whose role no longer
+  exists (a bot removed while the server was off) are deleted too (`oauth_unknown_roles_revoked`).
 - The webhook key is sealed with AES-256-GCM. The key for that comes from the owner password with
-  scrypt and a random salt kept in `page_meta`. If the owner password changes, old keys can't be
+  scrypt and a random salt kept in `page_meta`. The bot name and the webhook URL are the GCM
+  associated data, so a key moved to another bot or address in the database can't be opened.
+  Saving a bot with an empty key keeps the old key only when the URL is exactly the same. If the owner password changes, old keys can't be
   read: the bot only pulls and the page asks to save it again with its key.
-- The session lives in memory (30 minutes, cookie `HttpOnly`, `SameSite=Strict`, `Path=/setup`,
-  `Secure` on https). Every form carries a CSRF token, and a POST with an `Origin` from another
-  site is refused. The page never shows a key or the full webhook URL, only its host.
+- The sign-in form carries a one-time value that must match a cookie set with the page (10
+  minutes, used once). After sign-in, the session lives in memory for 30 minutes, the same as its
+  cookie (`HttpOnly`, `SameSite=Strict`, `Path=/setup`, `Secure` on https). Every form carries a
+  CSRF token, and a POST with an `Origin` other than the public URL, `null` included, is refused.
+  The pages send `Referrer-Policy: same-origin`, so the browser sends the real origin. The page
+  never shows a key or the full webhook URL, only its host, not even back in a form with an error.
 - The approval page and the setup page share one `OwnerGate`, so wrong passwords count together.
 - The daily limit can be changed on the page too. It is saved in `page_meta` and wins over `.env`
   and the config file on start, because it is the newest choice. `dispatch_task` reads the limit on
