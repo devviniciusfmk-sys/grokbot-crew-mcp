@@ -5,17 +5,19 @@ import type { Principal } from "../auth.js";
 import type { Config, OAuthConfig } from "../config.js";
 import { BodyTooLarge, readBody } from "../forms.js";
 import { type OwnerGate, sameText } from "../owner-gate.js";
-import { approvalPage, errorPage } from "./page.js";
+import { alreadyApprovedPage, approvalPage, errorPage } from "./page.js";
 import {
   type AuthMethod,
   hashSecret,
+  type IssuedCode,
   type OAuthClient,
   type OAuthStore,
   randomToken,
 } from "./store.js";
 
 const PENDING_MS = 10 * 60 * 1000;
-const CODE_MS = 60 * 1000;
+/** Long enough for a connector that exchanges the code from its own backend. */
+const CODE_MS = 5 * 60 * 1000;
 const MAX_REDIRECT_URIS = 5;
 const AUTH_METHODS: AuthMethod[] = ["none", "client_secret_post", "client_secret_basic"];
 const VERIFIER = /^[A-Za-z0-9._~-]{43,128}$/;
@@ -23,23 +25,6 @@ const VERIFIER = /^[A-Za-z0-9._~-]{43,128}$/;
 const CHALLENGE = /^[A-Za-z0-9_-]{43}$/;
 const MAX_STATE = 512;
 const MAX_PENDING = 200;
-
-/** An /authorize request waiting for the owner to approve it. */
-interface Pending {
-  clientId: string;
-  redirectUri: string;
-  challenge: string;
-  state: string | undefined;
-  expiresAt: number;
-}
-
-interface IssuedCode {
-  clientId: string;
-  redirectUri: string;
-  challenge: string;
-  role: string;
-  expiresAt: number;
-}
 
 function pkceMatches(verifier: string, challenge: string): boolean {
   if (!VERIFIER.test(verifier)) return false;
@@ -70,9 +55,6 @@ function oauthError(res: ServerResponse, status: number, error: string, descript
  * The token we hand out maps to one role on the board: admin or one bot.
  */
 export class OAuthServer {
-  private pending = new Map<string, Pending>();
-  private codes = new Map<string, IssuedCode>();
-
   constructor(
     private config: Config,
     private settings: OAuthConfig,
@@ -125,7 +107,6 @@ export class OAuthServer {
 
   /** Ends every sign-in of a role: stored tokens and codes not yet exchanged. */
   revokeRole(role: string): number {
-    for (const [key, code] of this.codes) if (code.role === role) this.codes.delete(key);
     return this.store.revokeRole(role);
   }
 
@@ -341,13 +322,12 @@ export class OAuthServer {
       fail("invalid_target", "Unknown resource.");
       return;
     }
-    this.dropExpired();
-    if (this.pending.size >= MAX_PENDING) {
+    if (this.store.dropExpiredRequests(this.now()) >= MAX_PENDING) {
       this.sendHtml(res, 503, errorPage("Too many sign-ins waiting. Try again in a few minutes."));
       return;
     }
     const requestId = randomToken();
-    this.pending.set(requestId, {
+    this.store.savePending(requestId, {
       clientId: client.id,
       redirectUri,
       challenge,
@@ -384,15 +364,31 @@ export class OAuthServer {
   private async answerApproval(req: IncomingMessage, res: ServerResponse) {
     const form = new URLSearchParams(await readBody(req));
     const requestId = form.get("request_id") ?? "";
-    const pending = this.pending.get(requestId);
+    const pending = requestId ? this.store.getPending(requestId) : undefined;
     const client = pending ? this.client(pending.clientId) : undefined;
-    if (!pending || !client || pending.expiresAt <= this.now()) {
-      this.pending.delete(requestId);
-      this.sendHtml(res, 400, errorPage("This request expired."));
+    if (!pending || !client) {
+      // Logged so a failed sign-in can be explained from the server log.
+      audit(this.sink, "oauth_request_unknown", { hasId: requestId !== "" });
+      this.sendHtml(
+        res,
+        400,
+        errorPage("This sign-in is not known here. It may be from an old page."),
+      );
+      return;
+    }
+    if (pending.approved) {
+      audit(this.sink, "oauth_request_reused", { client: client.id });
+      this.sendHtml(res, 200, alreadyApprovedPage());
+      return;
+    }
+    if (pending.expiresAt <= this.now()) {
+      this.store.deletePending(requestId);
+      audit(this.sink, "oauth_request_expired", { client: client.id });
+      this.sendHtml(res, 400, errorPage("This sign-in waited more than 10 minutes."));
       return;
     }
     if (form.get("action") === "deny") {
-      this.pending.delete(requestId);
+      this.store.deletePending(requestId);
       audit(this.sink, "oauth_denied", { client: client.id });
       this.redirect(res, pending.redirectUri, {
         error: "access_denied",
@@ -418,9 +414,9 @@ export class OAuthServer {
       again("Pick a role from the list.");
       return;
     }
-    this.pending.delete(requestId);
+    this.store.markApproved(requestId);
     const code = randomToken();
-    this.codes.set(hashSecret(code), {
+    this.store.saveCode(code, {
       clientId: client.id,
       redirectUri: pending.redirectUri,
       challenge: pending.challenge,
@@ -432,7 +428,10 @@ export class OAuthServer {
   }
 
   /** Basic header or client_id/client_secret in the form, checked against the stored hash. */
-  private authenticateClient(req: IncomingMessage, form: URLSearchParams): OAuthClient | undefined {
+  private authenticateClient(
+    req: IncomingMessage,
+    form: URLSearchParams,
+  ): { client: OAuthClient } | { refused: string; clientId: string } {
     let id = form.get("client_id") ?? undefined;
     let secret = form.get("client_secret") ?? undefined;
     let used: AuthMethod = secret ? "client_secret_post" : "none";
@@ -440,36 +439,64 @@ export class OAuthServer {
     if (basic?.[1]) {
       const decoded = Buffer.from(basic[1], "base64").toString("utf8");
       const split = decoded.indexOf(":");
-      if (split < 0) return undefined;
+      if (split < 0) return { refused: "bad_basic_header", clientId: "" };
       try {
         id = decodeURIComponent(decoded.slice(0, split));
         secret = decodeURIComponent(decoded.slice(split + 1));
       } catch {
-        return undefined;
+        return { refused: "bad_basic_header", clientId: "" };
       }
       used = "client_secret_basic";
     }
+    const clientId = (id ?? "").slice(0, 64);
     const client = this.client(id ?? "");
-    // The client must send its secret the way it registered, and a public client sends none.
-    if (!client || used !== client.authMethod) return undefined;
-    if (client.secretHash === null) return client;
-    if (!secret || !sameText(hashSecret(secret), client.secretHash)) return undefined;
-    return client;
+    if (!client) return { refused: "unknown_client", clientId };
+    // A public client has no secret: PKCE is what protects its code. Some connectors still send
+    // a Basic header with an empty secret, or whatever was typed in a "client secret" field, so
+    // for a public client the way it sends (or doesn't send) a secret doesn't matter.
+    if (client.secretHash === null) return { client };
+    // A confidential client must send its secret the way it registered.
+    if (used !== client.authMethod) return { refused: "wrong_auth_method", clientId };
+    if (!secret || !sameText(hashSecret(secret), client.secretHash)) {
+      return { refused: "wrong_secret", clientId };
+    }
+    return { client };
+  }
+
+  /** Every refused /token call is logged with a reason, never with the code or a secret. */
+  private refuseToken(
+    res: ServerResponse,
+    status: number,
+    error: string,
+    description: string,
+    fields: { reason: string; client: string; grant: string },
+  ) {
+    audit(this.sink, "oauth_token_refused", fields);
+    oauthError(res, status, error, description);
   }
 
   private async token(req: IncomingMessage, res: ServerResponse) {
     const form = new URLSearchParams(await readBody(req));
-    const client = this.authenticateClient(req, form);
-    if (!client) {
-      oauthError(res, 401, "invalid_client", "Unknown client or wrong client secret.");
+    const grant = (form.get("grant_type") ?? "").slice(0, 40);
+    const auth = this.authenticateClient(req, form);
+    if ("refused" in auth) {
+      this.refuseToken(res, 401, "invalid_client", "Unknown client or wrong client secret.", {
+        reason: auth.refused,
+        client: auth.clientId,
+        grant,
+      });
       return;
     }
+    const { client } = auth;
     const resource = form.get("resource");
     if (resource && resource !== this.resource) {
-      oauthError(res, 400, "invalid_target", "Unknown resource.");
+      this.refuseToken(res, 400, "invalid_target", "Unknown resource.", {
+        reason: "wrong_resource",
+        client: client.id,
+        grant,
+      });
       return;
     }
-    const grant = form.get("grant_type");
     if (grant === "authorization_code") {
       this.exchangeCode(res, client, form);
       return;
@@ -478,23 +505,44 @@ export class OAuthServer {
       this.refresh(res, client, form);
       return;
     }
-    oauthError(res, 400, "unsupported_grant_type", "Use authorization_code or refresh_token.");
+    this.refuseToken(
+      res,
+      400,
+      "unsupported_grant_type",
+      "Use authorization_code or refresh_token.",
+      {
+        reason: "unsupported_grant",
+        client: client.id,
+        grant,
+      },
+    );
+  }
+
+  /** Why a code can't be used, or undefined when it can. */
+  private codeProblem(
+    code: IssuedCode | undefined,
+    client: OAuthClient,
+    form: URLSearchParams,
+  ): string | undefined {
+    if (!code) return "unknown_or_used_code";
+    if (code.expiresAt <= this.now()) return "expired_code";
+    if (code.clientId !== client.id) return "other_client";
+    if (code.redirectUri !== form.get("redirect_uri")) return "redirect_mismatch";
+    if (!pkceMatches(form.get("code_verifier") ?? "", code.challenge)) return "pkce_mismatch";
+    if (!this.roles().includes(code.role)) return "role_removed";
+    return undefined;
   }
 
   private exchangeCode(res: ServerResponse, client: OAuthClient, form: URLSearchParams) {
-    const key = hashSecret(form.get("code") ?? "");
-    const code = this.codes.get(key);
     // A code works once, even when the exchange fails.
-    this.codes.delete(key);
-    const valid =
-      code &&
-      code.expiresAt > this.now() &&
-      code.clientId === client.id &&
-      code.redirectUri === form.get("redirect_uri") &&
-      pkceMatches(form.get("code_verifier") ?? "", code.challenge) &&
-      this.roles().includes(code.role);
-    if (!code || !valid) {
-      oauthError(res, 400, "invalid_grant", "The code is wrong, used or expired.");
+    const code = this.store.takeCode(form.get("code") ?? "");
+    const problem = this.codeProblem(code, client, form);
+    if (!code || problem) {
+      this.refuseToken(res, 400, "invalid_grant", "The code is wrong, used or expired.", {
+        reason: problem ?? "unknown_or_used_code",
+        client: client.id,
+        grant: "authorization_code",
+      });
       return;
     }
     const tokens = this.store.issueTokens(client.id, code.role);
@@ -513,7 +561,11 @@ export class OAuthServer {
     if (!result.ok) {
       if (result.reason === "reused")
         audit(this.sink, "oauth_refresh_reused", { client: client.id });
-      oauthError(res, 400, "invalid_grant", "The refresh token is wrong, used or expired.");
+      this.refuseToken(res, 400, "invalid_grant", "The refresh token is wrong, used or expired.", {
+        reason: `refresh_${result.reason}`,
+        client: client.id,
+        grant: "refresh_token",
+      });
       return;
     }
     audit(this.sink, "oauth_token", {
@@ -522,11 +574,5 @@ export class OAuthServer {
       grant: "refresh_token",
     });
     sendJson(res, 200, result.tokens);
-  }
-
-  private dropExpired() {
-    const now = this.now();
-    for (const [id, item] of this.pending) if (item.expiresAt <= now) this.pending.delete(id);
-    for (const [id, item] of this.codes) if (item.expiresAt <= now) this.codes.delete(id);
   }
 }

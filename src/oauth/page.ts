@@ -70,9 +70,17 @@ ${error}
   );
 }
 
-export function errorPage(message: string): string {
+export function errorPage(message: string, hint = "Start again from Grok Bot."): string {
   return layout(
     "Can't connect",
-    `<h1>Can't connect</h1><p class="error">${html(message)}</p><p><small>Start again from Grok Bot.</small></p>`,
+    `<h1>Can't connect</h1><p class="error">${html(message)}</p><p><small>${html(hint)}</small></p>`,
+  );
+}
+
+/** A second submit of a sign-in that already went through: nothing is wrong. */
+export function alreadyApprovedPage(): string {
+  return layout(
+    "Already approved",
+    "<h1>Already approved</h1><p>This sign-in went through. Go back to Grok Bot: it finishes the connection there.</p>",
   );
 }

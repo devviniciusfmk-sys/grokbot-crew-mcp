@@ -382,10 +382,10 @@ describe("token endpoint", () => {
     expect(await again.json()).toMatchObject({ error: "invalid_grant" });
   });
 
-  test("a code expires after 60 seconds", async () => {
+  test("a code expires after 5 minutes", async () => {
     board = await startWithOAuth();
     const { code, verifier } = await codeFor("bot:vagas");
-    board.tick(61_000);
+    board.tick(5 * 60_000 + 1);
     const late = await token({
       grant_type: "authorization_code",
       client_id: "grokbot-crew",
