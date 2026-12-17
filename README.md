@@ -305,7 +305,7 @@ Those fixes came in through a pull request, and since then every change does.
 OAuth came later the same day. When I tried to add the server in Grok Bot, it asked for OAuth
 credentials, and I didn't want to copy tokens by hand, so I asked for a sign-in page.
 
-The setup page came after the first real test with a Grok Bot. Adding one bot took an `.env`
+The setup page came after my first real setup on the VPS. Adding one bot took an `.env`
 edit, a restart and a few terminal commands, and I want to hand this to people who don't use a
 terminal. So I asked for a page where a bot is added with a form.
 
