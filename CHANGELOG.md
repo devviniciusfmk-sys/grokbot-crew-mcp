@@ -8,6 +8,9 @@
 - Setup page at `/setup` (only with OAuth on): sign in with the owner password and add, change or
   remove bots in the browser, no `.env` edit and no restart. The webhook key is saved encrypted
   (AES-256-GCM, key from the owner password). Bots from `.env` show there but stay read-only.
+- Daily limit on the setup page: shows sends used today, takes a number or `"unlimited"` (only with
+  a confirmation box), applies at once and is kept in the database. It wins over `.env` and the
+  config file; "Use N again" goes back to their value.
 - With OAuth on, `GROKBOT_CREW_BOTS` may be empty: every bot can come from the setup page.
 - The approval page and the setup page share one password lock (5 wrong tries, 15 minutes).
 

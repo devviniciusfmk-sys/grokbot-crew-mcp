@@ -156,7 +156,8 @@ How to turn it on and what to type in Grok's form: [docs/SETUP.md](docs/SETUP.md
 With OAuth on, there is also a setup page at `/setup`. I sign in with the owner password and add
 a bot there: name, the routine's webhook URL and key, and whether the orchestrator may send it
 tasks. It works at once, without touching `.env` or restarting. Bots from `.env` show up too, but
-I change those in `.env`.
+I change those in `.env`. The same page shows how many sends were used today and lets me change
+the daily limit; a limit saved there wins over `.env` and the config file.
 
 ![setup page](docs/screenshots/setup-page.png)
 

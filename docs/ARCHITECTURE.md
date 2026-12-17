@@ -134,3 +134,7 @@ flowchart LR
   `Secure` on https). Every form carries a CSRF token, and a POST with an `Origin` from another
   site is refused. The page never shows a key or the full webhook URL, only its host.
 - The approval page and the setup page share one `OwnerGate`, so wrong passwords count together.
+- The daily limit can be changed on the page too. It is saved in `page_meta` and wins over `.env`
+  and the config file on start, because it is the newest choice. `dispatch_task` reads the limit on
+  each call, so the change applies at once. "unlimited" needs a confirmation box; "Use N again"
+  deletes the saved value and goes back to the `.env` or file value.

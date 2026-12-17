@@ -130,3 +130,13 @@
 - **Cost:** the owner password now also protects the webhook keys, so changing it means saving
   each page bot again with its key. Sessions live in memory: a restart signs the owner out.
   Per-bot daily limits are still only in the config file, for `.env` bots.
+
+## D-016 The daily limit can be changed on the setup page, and the page wins
+
+- **Context:** the daily limit (20 by default, 3 on my server) is our own guard on Grok plan usage,
+  not a limit from Grok. Changing it meant editing `.env` and restarting.
+- **Decision:** the setup page shows the sends used today and saves a new limit at once. A saved
+  value wins over `.env` and the config file, because it is the newest choice of the owner.
+  "unlimited" needs a confirmation box. A button goes back to the `.env` or file value.
+- **Cost:** two places can set the limit, so the page says where the current value comes from.
+  Someone who edits `.env` later won't see the change until they reset it on the page.

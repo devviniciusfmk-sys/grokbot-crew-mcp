@@ -68,6 +68,12 @@ Env wins over the file, so you can change one thing on one machine without editi
 
 Order: env profile, then the file, then `GROKBOT_CREW_ALLOW_DISPATCH`, then `readonly`.
 
+## Daily limit on the setup page
+
+With OAuth on, the setup page (`/setup`) shows the sends used today and can change the daily limit
+without a restart. A value saved there wins over `GROKBOT_CREW_DAILY_LIMIT` and the config file,
+until you click "Use N again" on the page. Order, from strongest: setup page, env, file, default 20.
+
 ## OAuth sign-in (optional)
 
 Off by default. Turn it on with two env vars, and Grok Bot (or any MCP client) can connect
