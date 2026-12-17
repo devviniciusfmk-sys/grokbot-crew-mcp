@@ -76,7 +76,9 @@ Ask the bot for a routine with a **Webhook** trigger. Its instruction can be:
 > A task arrived from my orchestrator. Read task_id from the request body. Call get_task
 > with it, do the work, use report_progress at big steps and finish with complete_task.
 
-Copy the webhook URL and key into `.env`:
+With OAuth on, open `https://crew.example.com/setup`, sign in with the owner password and add the
+bot there with the webhook URL and key. It works at once, no restart. Without OAuth, copy the
+webhook URL and key into `.env`:
 
 ```
 GROKBOT_CREW_BOT_VAGAS_WEBHOOK_URL=...

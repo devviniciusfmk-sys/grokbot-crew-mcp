@@ -5,6 +5,23 @@
 - `role` on a task (`dispatch_task`, `dispatch_many`): lower case letters, digits and dashes, up to 40.
   It goes in the routine webhook body and shows in `get_task` and `my_tasks`, so one bot and one
   routine can do several jobs. Old databases get the column on start.
+- Setup page at `/setup` (only with OAuth on): sign in with the owner password and add, change or
+  remove bots in the browser, no `.env` edit and no restart. The webhook key is saved encrypted
+  (AES-256-GCM, key from the owner password). Bots from `.env` show there but stay read-only.
+- Daily limit on the setup page: shows sends used today, takes a number or `"unlimited"` (only with
+  a confirmation box), applies at once and is kept in the database. It wins over `.env` and the
+  config file; "Use N again" goes back to their value.
+- Setup page hardening after the Codex review: `Referrer-Policy: same-origin` (with `no-referrer`
+  browsers sent `Origin: null` and the real form got a 403), a one-time value on the sign-in form,
+  sessions end 30 minutes after sign-in like their cookie, a saved webhook key only opens for the
+  same bot and URL (GCM associated data) and a changed URL needs its key again, webhook URLs with
+  a user or password are refused, and removing a bot revokes its OAuth tokens and codes. On start,
+  tokens of bots that no longer exist are deleted.
+- A webhook key that can't be opened (owner password changed, or saved by an early test build of
+  the page) is never sent: the bot only pulls until the owner saves its URL and key again.
+- `npm run check:browser` and a CI job that clicks through the setup page in a real Chrome.
+- With OAuth on, `GROKBOT_CREW_BOTS` may be empty: every bot can come from the setup page.
+- The approval page and the setup page share one password lock (5 wrong tries, 15 minutes).
 
 ## Unreleased (0.3.0)
 

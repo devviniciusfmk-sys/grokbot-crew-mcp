@@ -153,6 +153,14 @@ Grok Bot can also connect with a sign-in page instead of a token (OAuth, optiona
 
 How to turn it on and what to type in Grok's form: [docs/SETUP.md](docs/SETUP.md#option-a-oauth-no-token-to-copy).
 
+With OAuth on, there is also a setup page at `/setup`. I sign in with the owner password and add
+a bot there: name, the routine's webhook URL and key, and whether the orchestrator may send it
+tasks. It works at once, without touching `.env` or restarting. Bots from `.env` show up too, but
+I change those in `.env`. The same page shows how many sends were used today and lets me change
+the daily limit; a limit saved there wins over `.env` and the config file.
+
+![setup page](docs/screenshots/setup-page.png)
+
 Connect Claude Code to it:
 
 ```bash
@@ -223,10 +231,14 @@ src/
   dispatch.ts         limits, retry key, one dispatch
   config.ts           env + config file, profiles
   oauth/              optional sign-in: server.ts, store.ts, page.ts
+  setup/              the /setup page: server.ts, page.ts
+  bot-registry.ts     bots and daily limit saved from the setup page
+  owner-gate.ts       owner password check and lock, shared by both pages
   oauth-cli.ts        list and revoke sign-ins
   auth.ts audit.ts results.ts
-tests/                122 tests, real HTTP + fake webhook
+tests/                real HTTP + fake webhook
 scripts/demo.ts       the local demo
+scripts/browser-check.ts  the setup page clicked through in a real Chrome
 docs/                 ARCHITECTURE, CONFIGURATION, DECISIONS, SETUP, screenshots
 examples/             controlled and unrestricted config files
 ```
@@ -237,7 +249,7 @@ examples/             controlled and unrestricted config files
 npm test
 ```
 
-122 tests. They start the real HTTP server on a random port, connect real MCP clients with
+The tests start the real HTTP server on a random port, connect real MCP clients with
 the admin and bot tokens, and point the webhook at a fake routine endpoint that records
 each call. They cover the profiles and config file, the same key sent twice at the same
 time, two tasks racing for the last slot of the day, a failing, slow or redirecting webhook,
@@ -245,7 +257,13 @@ a cancelled task that must not go out again, bots that try to touch another bot'
 401s, an old (2025-era) MCP client, an old database, and that logs never hold instructions,
 results or keys. The OAuth tests run the whole sign-in, also with the official MCP SDK client,
 plus a redirect off the allow list, wrong passwords and the 15-minute lock, a reused or expired
-code, a wrong or missing PKCE, broken registrations and a replayed refresh token.
+code, a wrong or missing PKCE, broken registrations and a replayed refresh token. The setup page
+tests cover the one-time sign-in form, CSRF, foreign or `null` origins, session expiry, a key that
+must not follow a changed webhook URL, and that removing a bot ends its sign-ins.
+
+The unit tests send forms without a browser, so they can't see browser rules like the `Origin`
+header. For that, `npm run check:browser` clicks through the setup page in a real Chrome (set
+`CHROME_PATH` if it isn't found). CI runs it on Ubuntu.
 
 ![tests](docs/screenshots/tests.png)
 
@@ -286,6 +304,10 @@ Those fixes came in through a pull request, and since then every change does.
 
 OAuth came later the same day. When I tried to add the server in Grok Bot, it asked for OAuth
 credentials, and I didn't want to copy tokens by hand, so I asked for a sign-in page.
+
+The setup page came after the first real test with a Grok Bot. Adding one bot took an `.env`
+edit, a restart and a few terminal commands, and I want to hand this to people who don't use a
+terminal. So I asked for a page where a bot is added with a form.
 
 ## Roadmap
 

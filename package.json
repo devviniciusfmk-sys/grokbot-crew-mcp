@@ -21,7 +21,8 @@
     "typecheck": "tsc --noEmit",
     "lint": "biome check .",
     "format": "biome format --write .",
-    "demo": "tsx scripts/demo.ts"
+    "demo": "tsx scripts/demo.ts",
+    "check:browser": "tsx scripts/browser-check.ts"
   },
   "keywords": [
     "mcp",
@@ -45,6 +46,7 @@
     "@biomejs/biome": "^2.6.11",
     "@modelcontextprotocol/client": "^2.5.0",
     "@types/node": "^22.20.8",
+    "playwright-core": "^1.66.0",
     "tsx": "^4.23.16",
     "typescript": "^7.0.2",
     "vitest": "^5.1.2"

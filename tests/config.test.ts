@@ -164,6 +164,11 @@ describe("OAuth settings", () => {
     GROKBOT_CREW_OWNER_PASSWORD: "p".repeat(16),
   };
 
+  test("with OAuth on, the bot list may start empty (bots come from the setup page)", () => {
+    const config = loadConfig({ ...withOAuth, GROKBOT_CREW_BOTS: "" });
+    expect(config.bots).toEqual([]);
+  });
+
   test("off unless both the URL and the password are set", () => {
     expect(loadConfig(base).oauth).toBeUndefined();
     expect(() => loadConfig({ ...base, GROKBOT_CREW_PUBLIC_URL: "https://x.dev" })).toThrow(

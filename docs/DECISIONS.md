@@ -116,3 +116,32 @@
   `get_task`.
 - **Cost:** the role is plain text the bot has to follow, not something the server enforces.
   A page to add bots without editing `.env` is still missing, and is the next step.
+
+## D-015 Add bots on a page, not only in .env
+
+- **Context:** adding a bot meant editing `.env`, restarting the service and running terminal
+  commands. In the first real test that took many steps, and keys were easy to paste in the
+  wrong place. A non-technical user can't do it.
+- **Decision:** a `/setup` page behind the owner password, only when OAuth is on. It adds,
+  changes and removes bots and applies the change at once. The bots live in the same SQLite file,
+  with the webhook key sealed by a key made from the owner password. Page bots sign in with
+  OAuth, so there is no bot token to copy. Bots in `.env` stay read-only on the page and win on a
+  name clash, so the page can't take over a bot set up by hand.
+- **Cost:** the owner password now also protects the webhook keys, so changing it means saving
+  each page bot again with its key. Sessions live in memory: a restart signs the owner out.
+  Per-bot daily limits are still only in the config file, for `.env` bots.
+- **After review (Codex):** four fixes before merge. The real form got a 403 because
+  `no-referrer` made browsers send `Origin: null`; a saved key could follow a changed URL;
+  removing a bot left its OAuth tokens for a new bot with the same name; the sign-in form had no
+  CSRF value. All fixed with tests, plus a real-browser check in CI, since the unit tests could
+  not see the first bug.
+
+## D-016 The daily limit can be changed on the setup page, and the page wins
+
+- **Context:** the daily limit (20 by default, 3 on my server) is our own guard on Grok plan usage,
+  not a limit from Grok. Changing it meant editing `.env` and restarting.
+- **Decision:** the setup page shows the sends used today and saves a new limit at once. A saved
+  value wins over `.env` and the config file, because it is the newest choice of the owner.
+  "unlimited" needs a confirmation box. A button goes back to the `.env` or file value.
+- **Cost:** two places can set the limit, so the page says where the current value comes from.
+  Someone who edits `.env` later won't see the change until they reset it on the page.

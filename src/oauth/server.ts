@@ -1,8 +1,10 @@
-import { createHash, timingSafeEqual } from "node:crypto";
+import { createHash } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { type AuditSink, audit } from "../audit.js";
 import type { Principal } from "../auth.js";
 import type { Config, OAuthConfig } from "../config.js";
+import { BodyTooLarge, readBody } from "../forms.js";
+import { type OwnerGate, sameText } from "../owner-gate.js";
 import { approvalPage, errorPage } from "./page.js";
 import {
   type AuthMethod,
@@ -14,9 +16,6 @@ import {
 
 const PENDING_MS = 10 * 60 * 1000;
 const CODE_MS = 60 * 1000;
-const LOCK_WINDOW_MS = 15 * 60 * 1000;
-const MAX_FAILURES = 5;
-const MAX_FORM_BYTES = 16 * 1024;
 const MAX_REDIRECT_URIS = 5;
 const AUTH_METHODS: AuthMethod[] = ["none", "client_secret_post", "client_secret_basic"];
 const VERIFIER = /^[A-Za-z0-9._~-]{43,128}$/;
@@ -40,27 +39,6 @@ interface IssuedCode {
   challenge: string;
   role: string;
   expiresAt: number;
-}
-
-class BodyTooLarge extends Error {
-  override name = "BodyTooLarge";
-}
-
-async function readBody(req: IncomingMessage): Promise<string> {
-  let size = 0;
-  const chunks: Buffer[] = [];
-  for await (const chunk of req as AsyncIterable<Buffer>) {
-    size += chunk.length;
-    if (size > MAX_FORM_BYTES) throw new BodyTooLarge();
-    chunks.push(chunk);
-  }
-  return Buffer.concat(chunks).toString("utf8");
-}
-
-function sameText(a: string, b: string): boolean {
-  const left = createHash("sha256").update(a).digest();
-  const right = createHash("sha256").update(b).digest();
-  return timingSafeEqual(left, right);
 }
 
 function pkceMatches(verifier: string, challenge: string): boolean {
@@ -94,13 +72,12 @@ function oauthError(res: ServerResponse, status: number, error: string, descript
 export class OAuthServer {
   private pending = new Map<string, Pending>();
   private codes = new Map<string, IssuedCode>();
-  private failures: number[] = [];
-  private lockedUntil = 0;
 
   constructor(
     private config: Config,
     private settings: OAuthConfig,
     private store: OAuthStore,
+    private gate: OwnerGate,
     private sink: AuditSink,
     private now: () => number = Date.now,
   ) {}
@@ -144,6 +121,17 @@ export class OAuthServer {
 
   roles(): string[] {
     return ["admin", ...this.config.bots.map((bot) => `bot:${bot.name}`)];
+  }
+
+  /** Ends every sign-in of a role: stored tokens and codes not yet exchanged. */
+  revokeRole(role: string): number {
+    for (const [key, code] of this.codes) if (code.role === role) this.codes.delete(key);
+    return this.store.revokeRole(role);
+  }
+
+  /** On start: tokens of bots that are gone (removed while the server was off) are deleted. */
+  dropUnknownRoles(): number {
+    return this.store.revokeUnknownRoles(this.roles());
   }
 
   /** Who holds this OAuth access token. A bot removed from the config loses access. */
@@ -393,21 +381,6 @@ export class OAuthServer {
     );
   }
 
-  /** Five wrong passwords in 15 minutes lock the page for the next 15 minutes. */
-  private locked(): boolean {
-    return this.now() < this.lockedUntil;
-  }
-
-  private recordFailure() {
-    const now = this.now();
-    this.failures = this.failures.filter((at) => at > now - LOCK_WINDOW_MS);
-    this.failures.push(now);
-    if (this.failures.length >= MAX_FAILURES) {
-      this.lockedUntil = now + LOCK_WINDOW_MS;
-      this.failures = [];
-    }
-  }
-
   private async answerApproval(req: IncomingMessage, res: ServerResponse) {
     const form = new URLSearchParams(await readBody(req));
     const requestId = form.get("request_id") ?? "";
@@ -430,12 +403,12 @@ export class OAuthServer {
     }
     const again = (error: string) =>
       this.renderApproval(res, 400, requestId, client, pending.redirectUri, error);
-    if (this.locked()) {
+    const gate = this.gate.check(form.get("password") ?? "");
+    if (gate === "locked") {
       again("Too many wrong passwords. Wait 15 minutes and try again.");
       return;
     }
-    if (!sameText(form.get("password") ?? "", this.settings.ownerPassword)) {
-      this.recordFailure();
+    if (gate === "wrong") {
       audit(this.sink, "oauth_wrong_password", { client: client.id });
       again("Wrong password.");
       return;
@@ -445,7 +418,6 @@ export class OAuthServer {
       again("Pick a role from the list.");
       return;
     }
-    this.failures = [];
     this.pending.delete(requestId);
     const code = randomToken();
     this.codes.set(hashSecret(code), {

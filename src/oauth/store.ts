@@ -189,6 +189,24 @@ export class OAuthStore {
     );
   }
 
+  /** Signs out every client that holds this role. Returns tokens removed. */
+  revokeRole(role: string): number {
+    return Number(this.db.prepare("DELETE FROM oauth_tokens WHERE role = ?").run(role).changes);
+  }
+
+  /**
+   * Removes tokens for roles that no longer exist (a bot taken out while the server was off),
+   * so a new bot with the same name never gets the old bot's sign-ins.
+   */
+  revokeUnknownRoles(known: string[]): number {
+    const roles = this.db.prepare("SELECT DISTINCT role FROM oauth_tokens").all() as {
+      role: string;
+    }[];
+    let removed = 0;
+    for (const { role } of roles) if (!known.includes(role)) removed += this.revokeRole(role);
+    return removed;
+  }
+
   issueTokens(clientId: string, role: string): IssuedTokens {
     this.removeExpiredTokens();
     const now = this.nowSeconds();
