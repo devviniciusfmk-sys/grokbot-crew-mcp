@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from "node:crypto";
+import { createCipheriv, createHash, randomBytes, scryptSync } from "node:crypto";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -504,6 +504,36 @@ describe("the saved key stays with its destination", () => {
     });
     expect(response.status).toBe(400);
     expect(await response.text()).toContain("must not have a user or password");
+  });
+
+  test("a key sealed without the bot and URL (early test build) is not used", async () => {
+    const dbPath = join(mkdtempSync(join(tmpdir(), "crew-old-seal-")), "crew.db");
+    board = await startWithSetup(dbPath);
+    await addDores(await signIn());
+    await board.close();
+    board = undefined as never;
+
+    // Seal the key the way the first build did: same password and salt, no associated data.
+    const db = new DatabaseSync(dbPath);
+    const salt = db.prepare("SELECT value FROM page_meta WHERE key = 'salt'").get() as {
+      value: string;
+    };
+    const iv = randomBytes(12);
+    const cipher = createCipheriv(
+      "aes-256-gcm",
+      scryptSync(PASSWORD, Buffer.from(salt.value, "base64"), 32),
+      iv,
+    );
+    const body = Buffer.concat([cipher.update(DORES_KEY, "utf8"), cipher.final()]);
+    const sealed = [iv, cipher.getAuthTag(), body].map((part) => part.toString("base64")).join(".");
+    db.prepare("UPDATE page_bots SET webhook_key = ? WHERE name = 'dores'").run(sealed);
+    db.close();
+
+    board = await startWithSetup(dbPath);
+    const dores = board.config.bots.find((bot) => bot.name === "dores");
+    expect(dores?.webhookKey).toBeUndefined();
+    const { page } = await signIn();
+    expect(page).toContain("Save the bot again with its key");
   });
 
   test("a key moved to another address in the database can't be opened", async () => {

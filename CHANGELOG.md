@@ -17,6 +17,8 @@
   same bot and URL (GCM associated data) and a changed URL needs its key again, webhook URLs with
   a user or password are refused, and removing a bot revokes its OAuth tokens and codes. On start,
   tokens of bots that no longer exist are deleted.
+- A webhook key that can't be opened (owner password changed, or saved by an early test build of
+  the page) is never sent: the bot only pulls until the owner saves its URL and key again.
 - `npm run check:browser` and a CI job that clicks through the setup page in a real Chrome.
 - With OAuth on, `GROKBOT_CREW_BOTS` may be empty: every bot can come from the setup page.
 - The approval page and the setup page share one password lock (5 wrong tries, 15 minutes).

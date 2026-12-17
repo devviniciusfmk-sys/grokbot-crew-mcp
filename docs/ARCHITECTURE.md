@@ -132,8 +132,10 @@ flowchart LR
 - The webhook key is sealed with AES-256-GCM. The key for that comes from the owner password with
   scrypt and a random salt kept in `page_meta`. The bot name and the webhook URL are the GCM
   associated data, so a key moved to another bot or address in the database can't be opened.
-  Saving a bot with an empty key keeps the old key only when the URL is exactly the same. If the owner password changes, old keys can't be
-  read: the bot only pulls and the page asks to save it again with its key.
+  Saving a bot with an empty key keeps the old key only when the URL is exactly the same. If the
+  owner password changes, old keys can't be read: the bot only pulls and the page asks to save it
+  again with its key. The same happens to a key sealed by an early test build of this page that
+  did not bind it to the bot and URL: it never opens, so it can't be sent anywhere.
 - The sign-in form carries a one-time value that must match a cookie set with the page (10
   minutes, used once). After sign-in, the session lives in memory for 30 minutes, the same as its
   cookie (`HttpOnly`, `SameSite=Strict`, `Path=/setup`, `Secure` on https). Every form carries a
