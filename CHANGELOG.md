@@ -13,7 +13,7 @@
   backend.
 - Every refused `/token` call is logged as `oauth_token_refused` with a reason (`pkce_mismatch`,
   `expired_code`, `unknown_client`...). Before, only successes were logged, so a failed exchange
-  left no trace.
+  left no trace. An unknown client id or grant type is logged as `unknown` / `other`, never as sent.
 - The fixed public client is accepted however it sends (or doesn't send) a secret: a Basic header
   with an empty secret, or a secret typed in the connector form by mistake. PKCE is still required.
   Registered clients with a secret are checked as before.

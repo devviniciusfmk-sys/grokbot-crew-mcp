@@ -221,10 +221,23 @@ describe("sign-in with the Cursor callback (how Grok Bot connects)", () => {
     expect(refused.status).toBe(400);
     const unknown = await form("/token", { grant_type: "authorization_code", client_id: "nobody" });
     expect(unknown.status).toBe(401);
+    const odd = await form("/token", { grant_type: "<script>", client_id: "grokbot-crew" });
+    expect(odd.status).toBe(400);
+    const refusals = board.auditLines
+      .map((line) => JSON.parse(line))
+      .filter((event) => event.event === "oauth_token_refused");
+    for (const event of refusals) {
+      expect(Object.keys(event).sort()).toEqual(["at", "client", "event", "grant", "reason"]);
+    }
+    expect(refusals.map(({ reason, client, grant }) => ({ reason, client, grant }))).toEqual([
+      { reason: "pkce_mismatch", client: "grokbot-crew", grant: "authorization_code" },
+      { reason: "unknown_client", client: "unknown", grant: "authorization_code" },
+      { reason: "unsupported_grant", client: "grokbot-crew", grant: "other" },
+    ]);
     const log = board.auditLines.join("\n");
-    expect(log).toContain('"event":"oauth_token_refused","reason":"pkce_mismatch"');
-    expect(log).toContain('"reason":"unknown_client","client":"nobody"');
     expect(log).not.toContain(code);
+    expect(log).not.toContain("nobody");
+    expect(log).not.toContain("<script>");
   });
 
   test("the database keeps hashes, not the request id or the code", async () => {

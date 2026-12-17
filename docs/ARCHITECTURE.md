@@ -106,9 +106,13 @@ that client and role lose every token. Pending approvals (at most 200, 10 minute
 database as hashes, so a restart between opening the approval page and approving, or between
 approving and the token exchange, doesn't lose the sign-in. The password lock lives in memory,
 so a restart clears it. A form with an unknown or expired request is logged
-(`oauth_request_unknown`, `oauth_request_expired`) so a failed sign-in can be explained. An
+(`oauth_request_unknown`, `oauth_request_expired`) so a failed sign-in can be explained. Once
+the cleanup has removed an expired request, it can't be told apart from an unknown one, so that
+page says it may have expired and asks to start again from Grok Bot. An
 approved request stays until it expires, so a second submit shows "Already approved" and gives no
-new code. Every refused `/token` call is logged as `oauth_token_refused` with a reason. The fixed
+new code. Every refused `/token` call is logged as `oauth_token_refused` with a reason, the
+client id only when it is a known client (else `unknown`) and the grant type only when it is one
+we support (else `other`), so a caller can't write its own text into the log. The fixed
 client is public: PKCE protects its code, so a Basic header with an empty secret, or a secret
 typed by mistake in the connector form, doesn't block it. Codes last 5 minutes.
 

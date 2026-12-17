@@ -372,7 +372,7 @@ export class OAuthServer {
       this.sendHtml(
         res,
         400,
-        errorPage("This sign-in is not known here. It may be from an old page."),
+        errorPage("This sign-in is not known here. It may have expired or come from an old page."),
       );
       return;
     }
@@ -401,7 +401,9 @@ export class OAuthServer {
       this.renderApproval(res, 400, requestId, client, pending.redirectUri, error);
     const gate = this.gate.check(form.get("password") ?? "");
     if (gate === "locked") {
-      again("Too many wrong passwords. Wait 15 minutes and try again.");
+      again(
+        "Too many wrong passwords. Wait 15 minutes, then start a new connection from Grok Bot.",
+      );
       return;
     }
     if (gate === "wrong") {
@@ -431,7 +433,7 @@ export class OAuthServer {
   private authenticateClient(
     req: IncomingMessage,
     form: URLSearchParams,
-  ): { client: OAuthClient } | { refused: string; clientId: string } {
+  ): { client: OAuthClient } | { refused: string; clientId?: string } {
     let id = form.get("client_id") ?? undefined;
     let secret = form.get("client_secret") ?? undefined;
     let used: AuthMethod = secret ? "client_secret_post" : "none";
@@ -439,18 +441,18 @@ export class OAuthServer {
     if (basic?.[1]) {
       const decoded = Buffer.from(basic[1], "base64").toString("utf8");
       const split = decoded.indexOf(":");
-      if (split < 0) return { refused: "bad_basic_header", clientId: "" };
+      if (split < 0) return { refused: "bad_basic_header" };
       try {
         id = decodeURIComponent(decoded.slice(0, split));
         secret = decodeURIComponent(decoded.slice(split + 1));
       } catch {
-        return { refused: "bad_basic_header", clientId: "" };
+        return { refused: "bad_basic_header" };
       }
       used = "client_secret_basic";
     }
-    const clientId = (id ?? "").slice(0, 64);
     const client = this.client(id ?? "");
-    if (!client) return { refused: "unknown_client", clientId };
+    if (!client) return { refused: "unknown_client" };
+    const clientId = client.id;
     // A public client has no secret: PKCE is what protects its code. Some connectors still send
     // a Basic header with an empty secret, or whatever was typed in a "client secret" field, so
     // for a public client the way it sends (or doesn't send) a secret doesn't matter.
@@ -477,12 +479,12 @@ export class OAuthServer {
 
   private async token(req: IncomingMessage, res: ServerResponse) {
     const form = new URLSearchParams(await readBody(req));
-    const grant = (form.get("grant_type") ?? "").slice(0, 40);
+    const grant = grantName(form.get("grant_type"));
     const auth = this.authenticateClient(req, form);
     if ("refused" in auth) {
       this.refuseToken(res, 401, "invalid_client", "Unknown client or wrong client secret.", {
         reason: auth.refused,
-        client: auth.clientId,
+        client: auth.clientId ?? "unknown",
         grant,
       });
       return;
@@ -575,4 +577,9 @@ export class OAuthServer {
     });
     sendJson(res, 200, result.tokens);
   }
+}
+
+/** The grant type for the log: only the two we support, never what the caller typed. */
+function grantName(value: string | null): string {
+  return value === "authorization_code" || value === "refresh_token" ? value : "other";
 }
