@@ -93,7 +93,7 @@ sequenceDiagram
     G->>B: /authorize (client id, PKCE challenge, redirect)
     B->>V: approval page: role + owner password
     V->>B: approve as "bot vagas"
-    B->>G: redirect with a one-time code (60 s)
+    B->>G: redirect with a one-time code (5 min)
     G->>B: /token (code + PKCE verifier)
     B-->>G: access token (1 h) + refresh token (30 days)
     G->>B: /mcp with the access token, only the bot tools
@@ -102,8 +102,15 @@ sequenceDiagram
 The token maps to a role, `admin` or `bot:<name>`, chosen on the approval page. From there it
 is the same as a static token: the same tools, the same rule that a bot only sees its own tasks.
 The database keeps SHA-256 hashes only. Refresh tokens work once; if an old one comes back,
-that client and role lose every token. Pending approvals (at most 200), codes and the password
-lock live in memory, so a restart means signing in again and also clears the lock.
+that client and role lose every token. Pending approvals (at most 200, 10 minutes) and codes (5 minutes) are kept in the
+database as hashes, so a restart between opening the approval page and approving, or between
+approving and the token exchange, doesn't lose the sign-in. The password lock lives in memory,
+so a restart clears it. A form with an unknown or expired request is logged
+(`oauth_request_unknown`, `oauth_request_expired`) so a failed sign-in can be explained. An
+approved request stays until it expires, so a second submit shows "Already approved" and gives no
+new code. Every refused `/token` call is logged as `oauth_token_refused` with a reason. The fixed
+client is public: PKCE protects its code, so a Basic header with an empty secret, or a secret
+typed by mistake in the connector form, doesn't block it. Codes last 5 minutes.
 
 The redirect must be on the owner's exact allow list, also for errors: a request with an
 address off the list gets a 400 page, never a 302. `/register` is off unless the owner opens it.

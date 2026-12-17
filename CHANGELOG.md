@@ -1,5 +1,25 @@
 # Changelog
 
+## Unreleased (0.4.1)
+
+- Fix: pending sign-in approvals and codes now live in the database, not in memory. A restart
+  between opening the approval page and approving showed "This request expired" (it happened on
+  the first real connection from Grok Bot, after a day with several restarts).
+- The approval page now says whether a request is unknown (old page) or waited too long, and the
+  log records `oauth_request_unknown` or `oauth_request_expired`.
+- A second submit of an approved sign-in (double click, back button) shows "Already approved"
+  instead of an error, and gives no new code.
+- Codes last 5 minutes instead of 60 seconds, for connectors that exchange the code from their own
+  backend.
+- Every refused `/token` call is logged as `oauth_token_refused` with a reason (`pkce_mismatch`,
+  `expired_code`, `unknown_client`...). Before, only successes were logged, so a failed exchange
+  left no trace.
+- The fixed public client is accepted however it sends (or doesn't send) a secret: a Basic header
+  with an empty secret, or a secret typed in the connector form by mistake. PKCE is still required.
+  Registered clients with a secret are checked as before.
+- Test of the full sign-in with Grok Bot's real callback (`https://www.cursor.com/agents/mcp/oauth/callback`),
+  with a restart in the middle.
+
 ## 0.4.0 - 2026-12-17
 
 - `role` on a task (`dispatch_task`, `dispatch_many`): lower case letters, digits and dashes, up to 40.
