@@ -90,7 +90,7 @@
 - **Decision:** an optional OAuth 2.1 server inside the same process: discovery metadata,
   dynamic registration, an approval page where I pick the role and type an owner password,
   PKCE S256 only, one-hour access tokens, refresh tokens that rotate. Static tokens stay.
-- **Cost:** more security code to keep right (122 tests now). One owner password guards every
+- **Cost:** more security code to keep right, with its own tests. One owner password guards every
   sign-in, and five wrong tries lock the page for 15 minutes, which an attacker could also do.
 
 ## D-013 A fixed public client id, and an exact redirect allow list
@@ -120,7 +120,7 @@
 ## D-015 Add bots on a page, not only in .env
 
 - **Context:** adding a bot meant editing `.env`, restarting the service and running terminal
-  commands. In the first real test that took many steps, and keys were easy to paste in the
+  commands. In my first real setup on the VPS that took many steps, and keys were easy to paste in the
   wrong place. A non-technical user can't do it.
 - **Decision:** a `/setup` page behind the owner password, only when OAuth is on. It adds,
   changes and removes bots and applies the change at once. The bots live in the same SQLite file,
