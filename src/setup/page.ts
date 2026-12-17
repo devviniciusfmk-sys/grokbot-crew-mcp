@@ -1,4 +1,5 @@
 /** The setup page: the owner adds, changes and removes bots in the browser. Plain HTML, no scripts. */
+import type { Limit } from "../config.js";
 import { html, layout } from "../oauth/page.js";
 
 export interface BotLine {
@@ -17,9 +18,19 @@ export interface FormValues {
   dispatch: boolean;
 }
 
+export interface LimitInfo {
+  value: Limit;
+  usedToday: number;
+  /** true: set on this page. false: from .env or the config file. */
+  fromPage: boolean;
+  /** The value from .env or the config file. */
+  base: Limit;
+}
+
 export interface Dashboard {
   csrf: string;
   bots: BotLine[];
+  limit: LimitInfo;
   mcpUrl: string;
   clientId: string;
   notice?: string;
@@ -58,6 +69,29 @@ function botRow(bot: BotLine, csrf: string): string {
   return `<tr><td><b>${html(bot.name)}</b></td><td><span class="tag">${where}</span></td><td>${webhookText(bot)}</td><td>${bot.dispatch ? "on" : "off"}</td><td>${remove}</td></tr>`;
 }
 
+function limitSection(limit: LimitInfo, csrf: string): string {
+  const used =
+    limit.value === "unlimited"
+      ? `<b>${limit.usedToday}</b> sends today, <span class="warn">no limit</span>`
+      : `<b>${limit.usedToday} of ${limit.value}</b> sends used today`;
+  const source = limit.fromPage
+    ? `set on this page (.env or config file says ${html(String(limit.base))})`
+    : "from .env or the config file";
+  const reset = limit.fromPage
+    ? `<button class="no" name="action" value="reset" formnovalidate>Use ${html(String(limit.base))} again</button>`
+    : "";
+  return `<h2>Daily limit</h2>
+<p>${used}. <small>All bots together. Counts reset at 00:00 UTC (21:00 in Brasília). Every send runs a routine and spends your Grok plan.</small></p>
+<p><small>Now: ${source}.</small></p>
+<form method="post" action="/setup/limit">
+<input type="hidden" name="csrf" value="${html(csrf)}">
+<label for="limit">Sends per day</label>
+<input id="limit" name="limit" value="${html(String(limit.value))}" placeholder="20 or unlimited" required>
+<label class="check"><input type="checkbox" name="confirm_unlimited" value="on"> I know "unlimited" has no cap on my Grok plan usage</label>
+<div class="row"><button class="ok" name="action" value="save">Save limit</button>${reset}</div>
+</form>`;
+}
+
 export function loginPage(error?: string): string {
   return layout(
     "grokbot-crew setup",
@@ -83,6 +117,8 @@ export function dashboardPage(page: Dashboard): string {
 ${page.notice ? `<p class="notice">${html(page.notice)}</p>` : ""}
 ${page.error ? `<p class="error">${html(page.error)}</p>` : ""}
 <table><thead><tr><th>Bot</th><th>Added in</th><th>Webhook</th><th>Dispatch</th><th></th></tr></thead><tbody>${rows}</tbody></table>
+
+${limitSection(page.limit, page.csrf)}
 
 <h2>Add or change a bot</h2>
 <p><small>To change a bot from this page, type its name again. Leave the key empty to keep the saved one.</small></p>

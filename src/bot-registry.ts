@@ -2,6 +2,7 @@ import { createCipheriv, createDecipheriv, randomBytes, scryptSync } from "node:
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import type { Limit } from "./config.js";
 
 /** A bot saved from the setup page. The webhook key is kept encrypted. */
 export interface PageBot {
@@ -139,6 +140,30 @@ export class BotRegistry {
         at,
       );
     return this.get(bot.name) as PageBot;
+  }
+
+  /** The daily limit set on the page, or undefined when the page never set one. */
+  dailyLimit(): Limit | undefined {
+    const row = this.db.prepare("SELECT value FROM page_meta WHERE key = 'daily_limit'").get() as
+      | { value: string }
+      | undefined;
+    if (!row) return undefined;
+    if (row.value === "unlimited") return "unlimited";
+    const parsed = Number(row.value);
+    return Number.isInteger(parsed) && parsed > 0 ? parsed : undefined;
+  }
+
+  /** undefined clears it, so the value from .env or the config file is used again. */
+  setDailyLimit(limit: Limit | undefined) {
+    if (limit === undefined) {
+      this.db.prepare("DELETE FROM page_meta WHERE key = 'daily_limit'").run();
+      return;
+    }
+    this.db
+      .prepare(
+        "INSERT INTO page_meta (key, value) VALUES ('daily_limit', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+      )
+      .run(String(limit));
   }
 
   remove(name: string): boolean {

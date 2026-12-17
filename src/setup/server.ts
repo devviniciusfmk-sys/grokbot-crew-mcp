@@ -8,8 +8,10 @@ import {
   type Config,
   ConfigError,
   checkWebhookUrl,
+  type Limit,
   MIN_TOKEN_LENGTH,
   type OAuthConfig,
+  parseLimit,
 } from "../config.js";
 import { BodyTooLarge, readBody } from "../forms.js";
 import { type OwnerGate, sameText } from "../owner-gate.js";
@@ -38,10 +40,13 @@ export function toBotConfig(bot: PageBot): BotConfig {
 }
 
 /**
- * Adds the saved page bots to the live config. A name that is already in .env wins,
+ * Applies what the owner saved on the page: the daily limit (it wins over .env and the
+ * config file, because it is the newest choice) and the bots. A name that is already in .env wins,
  * so a page bot can never take over a bot the owner set up by hand.
  */
-export function loadPageBots(config: Config, registry: BotRegistry, sink: AuditSink) {
+export function loadPageSettings(config: Config, registry: BotRegistry, sink: AuditSink) {
+  const limit = registry.dailyLimit();
+  if (limit !== undefined) config.dailyDispatchLimit = limit;
   for (const bot of registry.list()) {
     if (config.bots.some((item) => item.name === bot.name)) {
       audit(sink, "setup_bot_skipped", { bot: bot.name, reason: "name in .env" });
@@ -66,12 +71,18 @@ function cookieValue(req: IncomingMessage, name: string): string | undefined {
 export class SetupServer {
   private sessions = new Map<string, Session>();
 
+  /**
+   * @param baseLimit the daily limit from .env or the config file, used again on "reset".
+   * @param usedToday webhook sends since midnight UTC, for all bots.
+   */
   constructor(
     private config: Config,
     private settings: OAuthConfig,
     private registry: BotRegistry,
     private gate: OwnerGate,
     private sink: AuditSink,
+    private baseLimit: Limit,
+    private usedToday: () => number,
     private now: () => number = Date.now,
   ) {}
 
@@ -104,6 +115,7 @@ export class SetupServer {
       }
       if (path === "/setup/bots") this.saveBot(res, form, session);
       else if (path === "/setup/bots/remove") this.removeBot(res, form, session);
+      else if (path === "/setup/limit") this.saveLimit(res, form, session);
       else if (path === "/setup/logout") this.logout(req, res);
       else this.send(res, 404, loginPage("This page does not exist."));
       return true;
@@ -166,6 +178,8 @@ export class SetupServer {
     const saved = query.get("saved");
     const removed = query.get("removed");
     let notice: string | undefined;
+    if (query.has("limit"))
+      notice = `Daily limit is now ${this.config.dailyDispatchLimit}. No restart needed.`;
     if (saved && BOT_NAME.test(saved)) notice = `Saved bot ${saved}. It works now, no restart.`;
     if (removed && BOT_NAME.test(removed)) notice = `Removed bot ${removed}.`;
     this.send(res, 200, this.dashboard(session, { ...(notice ? { notice } : {}) }));
@@ -189,6 +203,12 @@ export class SetupServer {
     return dashboardPage({
       csrf: session.csrf,
       bots,
+      limit: {
+        value: this.config.dailyDispatchLimit,
+        usedToday: this.usedToday(),
+        fromPage: this.registry.dailyLimit() !== undefined,
+        base: this.baseLimit,
+      },
       mcpUrl: `${this.settings.publicUrl}/mcp`,
       clientId: this.settings.staticClientId,
       ...extra,
@@ -310,6 +330,35 @@ export class SetupServer {
     this.config.bots.splice(this.config.bots.indexOf(bot), 1);
     audit(this.sink, "setup_bot_removed", { bot: name });
     this.backToList(res, `removed=${encodeURIComponent(name)}`);
+  }
+
+  /** A number, or "unlimited" only with the box ticked, because every send spends the Grok plan. */
+  private saveLimit(res: ServerResponse, form: URLSearchParams, session: Session) {
+    if (form.get("action") === "reset") {
+      this.registry.setDailyLimit(undefined);
+      this.config.dailyDispatchLimit = this.baseLimit;
+      audit(this.sink, "setup_limit_changed", { limit: String(this.baseLimit), source: "env" });
+      this.backToList(res, "limit=reset");
+      return;
+    }
+    let limit: Limit;
+    try {
+      limit = parseLimit("The daily limit", form.get("limit") ?? "");
+    } catch (error) {
+      if (!(error instanceof ConfigError)) throw error;
+      this.send(res, 400, this.dashboard(session, { error: error.message }));
+      return;
+    }
+    if (limit === "unlimited" && form.get("confirm_unlimited") !== "on") {
+      const error =
+        'Tick the box to confirm "unlimited". With no limit, every dispatch spends your Grok plan.';
+      this.send(res, 400, this.dashboard(session, { error }));
+      return;
+    }
+    this.registry.setDailyLimit(limit);
+    this.config.dailyDispatchLimit = limit;
+    audit(this.sink, "setup_limit_changed", { limit: String(limit), source: "page" });
+    this.backToList(res, "limit=saved");
   }
 
   private dropExpired() {

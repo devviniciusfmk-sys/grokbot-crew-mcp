@@ -322,3 +322,89 @@ describe("page bots after a restart", () => {
     expect(page).toContain("Save the bot again with its key");
   });
 });
+
+describe("daily limit on the page", () => {
+  const setLimit = (session: { cookie: string; csrf: string }, fields: Record<string, string>) =>
+    post("/setup/limit", { csrf: session.csrf, ...fields }, { cookie: session.cookie });
+
+  test("shows the limit and how many sends were used today", async () => {
+    board = await startWithSetup();
+    const session = await signIn();
+    await addDores(session);
+    const admin = await board.connect(ADMIN);
+    await admin.callTool({
+      name: "dispatch_task",
+      arguments: { bot: "dores", title: "One", instructions: "Do it" },
+    });
+    const page = await (await fetch(at("/setup"), { headers: { cookie: session.cookie } })).text();
+    expect(page).toContain("1 of 20</b> sends used today");
+    expect(page).toContain("from .env or the config file");
+  });
+
+  test("a new limit works at once: dispatch stops at it", async () => {
+    board = await startWithSetup();
+    const session = await signIn();
+    await addDores(session);
+    const response = await setLimit(session, { limit: "1", action: "save" });
+    expect(response.status).toBe(303);
+    expect(board.config.dailyDispatchLimit).toBe(1);
+
+    const admin = await board.connect(ADMIN);
+    const send = (title: string) =>
+      admin.callTool({
+        name: "dispatch_task",
+        arguments: { bot: "dores", title, instructions: "x" },
+      });
+    await send("first");
+    const second = await send("second");
+    expect(JSON.stringify(second)).toContain("Daily limit of 1");
+    expect(board.webhook.calls).toHaveLength(1);
+    expect(board.auditLines.join("\n")).toContain("setup_limit_changed");
+  });
+
+  test('"unlimited" needs the box ticked', async () => {
+    board = await startWithSetup();
+    const session = await signIn();
+    const refused = await setLimit(session, { limit: "unlimited", action: "save" });
+    expect(refused.status).toBe(400);
+    expect(await refused.text()).toContain("Tick the box");
+    expect(board.config.dailyDispatchLimit).toBe(20);
+
+    const ok = await setLimit(session, {
+      limit: "unlimited",
+      confirm_unlimited: "on",
+      action: "save",
+    });
+    expect(ok.status).toBe(303);
+    expect(board.config.dailyDispatchLimit).toBe("unlimited");
+  });
+
+  test.each(["0", "-3", "2.5", "lots", ""])("refuses %o", async (value) => {
+    board = await startWithSetup();
+    const response = await setLimit(await signIn(), { limit: value, action: "save" });
+    expect(response.status).toBe(400);
+    expect(board.config.dailyDispatchLimit).toBe(20);
+  });
+
+  test("needs the CSRF token", async () => {
+    board = await startWithSetup();
+    const session = await signIn();
+    const response = await setLimit({ cookie: session.cookie, csrf: "wrong" }, { limit: "5" });
+    expect(response.status).toBe(403);
+    expect(board.config.dailyDispatchLimit).toBe(20);
+  });
+
+  test("survives a restart and wins over .env, and reset goes back to .env", async () => {
+    const dbPath = join(mkdtempSync(join(tmpdir(), "crew-limit-")), "crew.db");
+    board = await startWithSetup(dbPath);
+    await setLimit(await signIn(), { limit: "3", action: "save" });
+    await board.close();
+
+    board = await startWithSetup(dbPath);
+    expect(board.config.dailyDispatchLimit).toBe(3);
+    const session = await signIn();
+    expect(session.page).toContain("set on this page");
+    await setLimit(session, { action: "reset" });
+    expect(board.config.dailyDispatchLimit).toBe(20);
+  });
+});

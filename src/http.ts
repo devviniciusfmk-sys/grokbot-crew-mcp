@@ -8,7 +8,7 @@ import { OAuthServer } from "./oauth/server.js";
 import { OAuthStore } from "./oauth/store.js";
 import { OwnerGate } from "./owner-gate.js";
 import { buildServer } from "./server.js";
-import { loadPageBots, SetupServer } from "./setup/server.js";
+import { loadPageSettings, SetupServer } from "./setup/server.js";
 import type { ToolContext } from "./tools/context.js";
 import { SERVER_VERSION } from "./version.js";
 
@@ -76,14 +76,24 @@ export function createHttpServer(ctx: ToolContext): Server {
   const registry = settings
     ? new BotRegistry(ctx.config.dbPath, settings.ownerPassword, ctx.now)
     : undefined;
-  if (registry) loadPageBots(ctx.config, registry, ctx.audit);
+  const baseLimit = ctx.config.dailyDispatchLimit;
+  if (registry) loadPageSettings(ctx.config, registry, ctx.audit);
   const oauth =
     settings && oauthStore && gate
       ? new OAuthServer(ctx.config, settings, oauthStore, gate, ctx.audit, ctx.now)
       : undefined;
   const setup =
     settings && registry && gate
-      ? new SetupServer(ctx.config, settings, registry, gate, ctx.audit, ctx.now)
+      ? new SetupServer(
+          ctx.config,
+          settings,
+          registry,
+          gate,
+          ctx.audit,
+          baseLimit,
+          () => ctx.store.dispatchesToday(),
+          ctx.now,
+        )
       : undefined;
 
   const server = createServer(async (req, res) => {
