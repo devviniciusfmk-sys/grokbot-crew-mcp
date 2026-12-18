@@ -67,6 +67,9 @@ export interface OAuthConfig {
   staticClientId: string;
 }
 
+/** http: the normal server, for bots and the orchestrator. stdio: one local orchestrator, no tokens. */
+export type Transport = "http" | "stdio";
+
 export class ConfigError extends Error {
   override name = "ConfigError";
 }
@@ -183,16 +186,16 @@ function envKey(name: string): string {
   return name.toUpperCase().replaceAll("-", "_");
 }
 
-function loadBot(name: string, env: NodeJS.ProcessEnv): BotConfig {
+function loadBot(name: string, env: NodeJS.ProcessEnv, transport: Transport): BotConfig {
   if (!BOT_NAME.test(name)) {
     throw new ConfigError(`Bot name "${name}" must be lowercase letters, numbers or dashes.`);
   }
   const prefix = `GROKBOT_CREW_BOT_${envKey(name)}`;
-  const bot: BotConfig = {
-    name,
-    token: requireToken(`${prefix}_TOKEN`, env[`${prefix}_TOKEN`]),
-    dispatch: true,
-  };
+  const bot: BotConfig = { name, dispatch: true };
+  // Over stdio no bot connects to this process, so a missing bot token is fine there.
+  if (transport === "http" || env[`${prefix}_TOKEN`]) {
+    bot.token = requireToken(`${prefix}_TOKEN`, env[`${prefix}_TOKEN`]);
+  }
   const webhookUrl = env[`${prefix}_WEBHOOK_URL`]?.trim();
   if (webhookUrl) {
     bot.webhookUrl = checkWebhookUrl(`${prefix}_WEBHOOK_URL`, webhookUrl);
@@ -262,10 +265,14 @@ function loadOAuth(env: NodeJS.ProcessEnv): OAuthConfig | undefined {
   };
 }
 
-/** Secrets and bots come from env. Policy (profile, limits, switches) can also come from the config file. */
+/**
+ * Secrets and bots come from env. Policy (profile, limits, switches) can also come from the config file.
+ * Over stdio the caller is the local user who started the process, so tokens are not needed.
+ */
 export function loadConfig(
   env: NodeJS.ProcessEnv = process.env,
   read: FileReader = readIfExists,
+  transport: Transport = "http",
 ): Config {
   const { file, path } = loadFile(env, read);
   const names = (env.GROKBOT_CREW_BOTS ?? "")
@@ -274,13 +281,13 @@ export function loadConfig(
     .filter(Boolean);
   const oauth = loadOAuth(env);
   // With OAuth on, bots can be added later on the setup page, so the list may start empty.
-  if (names.length === 0 && !oauth) {
+  if (names.length === 0 && !oauth && transport === "http") {
     throw new ConfigError('GROKBOT_CREW_BOTS is empty. List your bots, like "vagas,qa".');
   }
   if (new Set(names).size !== names.length) {
     throw new ConfigError("GROKBOT_CREW_BOTS has the same bot twice.");
   }
-  const bots = names.map((name) => loadBot(name, env));
+  const bots = names.map((name) => loadBot(name, env, transport));
   for (const name of Object.keys(file.bots ?? {})) {
     if (!names.includes(name)) {
       throw new ConfigError(`Config file names bot "${name}", but it is not in GROKBOT_CREW_BOTS.`);
@@ -291,9 +298,12 @@ export function loadConfig(
     if (override?.dispatch === false) bot.dispatch = false;
     if (override?.dailyLimit !== undefined) bot.dailyLimit = override.dailyLimit;
   }
-  const adminToken = requireToken("GROKBOT_CREW_ADMIN_TOKEN", env.GROKBOT_CREW_ADMIN_TOKEN);
-  const tokens = new Set([adminToken, ...bots.map((bot) => bot.token)]);
-  if (tokens.size !== bots.length + 1) {
+  const adminToken =
+    transport === "stdio" && !env.GROKBOT_CREW_ADMIN_TOKEN
+      ? ""
+      : requireToken("GROKBOT_CREW_ADMIN_TOKEN", env.GROKBOT_CREW_ADMIN_TOKEN);
+  const given = [adminToken, ...bots.map((bot) => bot.token)].filter(Boolean);
+  if (new Set(given).size !== given.length) {
     throw new ConfigError("Every bot and the admin need a different token.");
   }
 
