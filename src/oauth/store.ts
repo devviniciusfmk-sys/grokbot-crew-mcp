@@ -50,6 +50,23 @@ CREATE TABLE IF NOT EXISTS oauth_tokens (
   used INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS oauth_tokens_client ON oauth_tokens (client_id);
+CREATE TABLE IF NOT EXISTS oauth_pending (
+  id_hash TEXT PRIMARY KEY,
+  client_id TEXT NOT NULL,
+  redirect_uri TEXT NOT NULL,
+  challenge TEXT NOT NULL,
+  state TEXT,
+  expires_at INTEGER NOT NULL,
+  approved INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS oauth_codes (
+  hash TEXT PRIMARY KEY,
+  client_id TEXT NOT NULL,
+  redirect_uri TEXT NOT NULL,
+  challenge TEXT NOT NULL,
+  role TEXT NOT NULL,
+  expires_at INTEGER NOT NULL
+);
 `;
 
 interface ClientRow {
@@ -68,6 +85,35 @@ interface TokenRow {
   role: string;
   expires_at: number;
   used: number;
+}
+
+/** An /authorize request waiting for the owner to approve it. Times in milliseconds. */
+export interface PendingRequest {
+  clientId: string;
+  redirectUri: string;
+  challenge: string;
+  state: string | undefined;
+  expiresAt: number;
+  /** true: already approved once. A second submit (double click, back button) is not a new sign-in. */
+  approved?: boolean;
+}
+
+/** A code handed to the client after approval, waiting to be exchanged at /token. */
+export interface IssuedCode {
+  clientId: string;
+  redirectUri: string;
+  challenge: string;
+  role: string;
+  expiresAt: number;
+}
+
+interface PendingRow {
+  client_id: string;
+  redirect_uri: string;
+  challenge: string;
+  state: string | null;
+  expires_at: number;
+  approved: number;
 }
 
 /** We keep only hashes of secrets and tokens. A copy of the database gives no access. */
@@ -189,8 +235,102 @@ export class OAuthStore {
     );
   }
 
+  /**
+   * Pending approvals and codes live in the database, not in memory, so a restart between
+   * "open the approval page" and "approve" doesn't lose the sign-in. Only hashes are stored.
+   */
+  savePending(requestId: string, pending: PendingRequest) {
+    this.db
+      .prepare(
+        "INSERT INTO oauth_pending (id_hash, client_id, redirect_uri, challenge, state, expires_at) VALUES (?, ?, ?, ?, ?, ?)",
+      )
+      .run(
+        hashSecret(requestId),
+        pending.clientId,
+        pending.redirectUri,
+        pending.challenge,
+        pending.state ?? null,
+        pending.expiresAt,
+      );
+  }
+
+  getPending(requestId: string): PendingRequest | undefined {
+    const row = this.db
+      .prepare("SELECT * FROM oauth_pending WHERE id_hash = ?")
+      .get(hashSecret(requestId)) as PendingRow | undefined;
+    if (!row) return undefined;
+    return {
+      clientId: row.client_id,
+      redirectUri: row.redirect_uri,
+      challenge: row.challenge,
+      state: row.state ?? undefined,
+      expiresAt: row.expires_at,
+      approved: row.approved === 1,
+    };
+  }
+
+  /** Keeps the row until it expires, so a second submit can be told apart from an unknown one. */
+  markApproved(requestId: string) {
+    this.db
+      .prepare("UPDATE oauth_pending SET approved = 1 WHERE id_hash = ?")
+      .run(hashSecret(requestId));
+  }
+
+  deletePending(requestId: string) {
+    this.db.prepare("DELETE FROM oauth_pending WHERE id_hash = ?").run(hashSecret(requestId));
+  }
+
+  /** Drops expired approvals and codes. Returns how many approvals are still waiting. */
+  dropExpiredRequests(nowMs: number): number {
+    this.db.prepare("DELETE FROM oauth_pending WHERE expires_at <= ?").run(nowMs);
+    this.db.prepare("DELETE FROM oauth_codes WHERE expires_at <= ?").run(nowMs);
+    const row = this.db
+      .prepare("SELECT COUNT(*) AS n FROM oauth_pending WHERE approved = 0")
+      .get() as { n: number };
+    return row.n;
+  }
+
+  saveCode(code: string, issued: IssuedCode) {
+    this.db
+      .prepare(
+        "INSERT INTO oauth_codes (hash, client_id, redirect_uri, challenge, role, expires_at) VALUES (?, ?, ?, ?, ?, ?)",
+      )
+      .run(
+        hashSecret(code),
+        issued.clientId,
+        issued.redirectUri,
+        issued.challenge,
+        issued.role,
+        issued.expiresAt,
+      );
+  }
+
+  /** Returns the code and deletes it in the same step: a code works once, even when it fails. */
+  takeCode(code: string): IssuedCode | undefined {
+    const row = this.db
+      .prepare("DELETE FROM oauth_codes WHERE hash = ? RETURNING *")
+      .get(hashSecret(code)) as
+      | {
+          client_id: string;
+          redirect_uri: string;
+          challenge: string;
+          role: string;
+          expires_at: number;
+        }
+      | undefined;
+    if (!row) return undefined;
+    return {
+      clientId: row.client_id,
+      redirectUri: row.redirect_uri,
+      challenge: row.challenge,
+      role: row.role,
+      expiresAt: row.expires_at,
+    };
+  }
+
   /** Signs out every client that holds this role. Returns tokens removed. */
   revokeRole(role: string): number {
+    this.db.prepare("DELETE FROM oauth_codes WHERE role = ?").run(role);
     return Number(this.db.prepare("DELETE FROM oauth_tokens WHERE role = ?").run(role).changes);
   }
 

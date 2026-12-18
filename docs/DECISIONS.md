@@ -145,3 +145,19 @@
   "unlimited" needs a confirmation box. A button goes back to the `.env` or file value.
 - **Cost:** two places can set the limit, so the page says where the current value comes from.
   Someone who edits `.env` later won't see the change until they reset it on the page.
+
+## D-017 Pending sign-ins in the database, not in memory
+
+- **Context:** the first real "Sign in" from Grok Bot failed twice with "This request expired".
+  Pending approvals and codes lived in memory (ARCHITECTURE.md accepted that a restart means signing in
+  again). On a day with several restarts (deploy, allow list change) that cost hit a real user,
+  and the message didn't say why.
+- **Decision:** keep pending approvals and codes in SQLite, as hashes, with the same limits (10
+  minutes, 200 waiting, one use each). Tell "unknown request" apart from "expired"
+  on the page and in the log. Add a test of the full flow with Grok Bot's real callback and a
+  restart in the middle. While at it: log every refused `/token` call with a reason (only
+  successes were logged, so the failed tries left no trace), let the public client in however it
+  sends an empty or stray secret, show "Already approved" on a second submit, and give codes 5
+  minutes instead of 60 seconds.
+- **Cost:** a few more writes per sign-in. The password lock still lives in memory, so a restart
+  still clears it.
