@@ -77,6 +77,11 @@ The bots run in xAI's cloud and the orchestrator runs on my machine, so they can
 a local file. One HTTP server with one database, reachable by both, keeps it simple.
 Roles come from the token, not from different ports.
 
+The one exception is stdio (`--stdio`), for an orchestrator on the same machine. That process
+only registers admin tools and trusts whoever started it, so it needs no token. It opens the
+same SQLite file as the HTTP server (WAL mode, busy timeout), so a task dispatched over stdio
+is the same row the bot later reads over HTTP, and both count toward the same daily limit.
+
 ## OAuth sign-in
 
 Optional. With it on, a client without a token gets a `401` that points to
