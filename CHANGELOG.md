@@ -2,6 +2,8 @@
 
 ## Unreleased (0.4.1)
 
+- New: `--stdio` runs the orchestrator side over stdin/stdout, for Claude Desktop and other
+  local clients. No token needed there. Bots still use HTTP; both can share one database.
 - Fix: pending sign-in approvals and codes now live in the database, not in memory. A restart
   between opening the approval page and approving showed "This request expired" (it happened on
   the first real connection from Grok Bot, after a day with several restarts).

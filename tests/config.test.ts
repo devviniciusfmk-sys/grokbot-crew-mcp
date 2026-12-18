@@ -222,4 +222,21 @@ describe("OAuth settings", () => {
       loadConfig({ ...withOAuth, GROKBOT_CREW_PUBLIC_URL: "https://crew.example.com/mcp" }),
     ).toThrow(/only scheme and host/);
   });
+
+  test("stdio needs no tokens and can start with no bots", () => {
+    const config = load({ GROKBOT_CREW_BOTS: "vagas" }, noFile, "stdio");
+    expect(config.adminToken).toBe("");
+    expect(config.bots).toEqual([{ name: "vagas", dispatch: true }]);
+    expect(load({}, noFile, "stdio").bots).toEqual([]);
+  });
+
+  test("stdio still checks a token when one is given", () => {
+    expect(() => load({ ...base, GROKBOT_CREW_ADMIN_TOKEN: "short" }, noFile, "stdio")).toThrow(
+      /at least 24/,
+    );
+  });
+
+  test("http still needs every token", () => {
+    expect(() => loadConfig({ GROKBOT_CREW_BOTS: "vagas" })).toThrow(ConfigError);
+  });
 });

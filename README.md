@@ -168,6 +168,27 @@ claude mcp add --transport http grokbot-crew https://crew.example.com/mcp \
   --header "Authorization: Bearer $GROKBOT_CREW_ADMIN_TOKEN"
 ```
 
+### Local mode (stdio)
+
+If the orchestrator runs on the same machine, it can start the server itself over stdio, with
+no token and no port. This is what Claude Desktop and similar clients do:
+
+```json
+{
+  "mcpServers": {
+    "grokbot-crew": {
+      "command": "node",
+      "args": ["/full/path/to/grokbot-crew-mcp/dist/index.js", "--stdio"],
+      "env": { "GROKBOT_CREW_DB": "/full/path/to/grokbot-crew-mcp/data/crew.db" }
+    }
+  }
+}
+```
+
+Stdio only gives the orchestrator side. The bots live in xAI's cloud, so they still need the HTTP
+server. Point both at the same `GROKBOT_CREW_DB` and they share the tasks and the daily limit.
+Bot tokens are not needed over stdio; webhook URLs and keys are, if you want to dispatch.
+
 ## Example
 
 What the orchestrator sends and gets back (real output from a local run, trimmed):
@@ -222,7 +243,8 @@ After the bot calls `report_progress` and `complete_task`, `get_task` returns:
 
 ```
 src/
-  index.ts            starts the HTTP server
+  index.ts            starts the HTTP server, or stdio with --stdio
+  stdio.ts            the orchestrator side over stdin/stdout
   http.ts             /healthz, auth, /mcp
   server.ts           one McpServer per request, tools by role
   tools/              admin-tools.ts, bot-tools.ts

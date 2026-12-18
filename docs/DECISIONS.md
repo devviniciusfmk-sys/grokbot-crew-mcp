@@ -161,3 +161,15 @@
   minutes instead of 60 seconds.
 - **Cost:** a few more writes per sign-in. The password lock still lives in memory, so a restart
   still clears it.
+
+## D-018 A stdio mode for the orchestrator only
+
+- **Context:** Glama, the MCP registry, tests servers by starting them over stdio, and this
+  server only spoke HTTP, so its check failed. Claude Desktop and other local clients also
+  start servers over stdio.
+- **Decision:** `--stdio` starts the orchestrator side over stdin/stdout. It has only admin
+  tools, the same profiles and limits, and no token (the caller is the user who started the
+  process). Bots stay on HTTP. Both modes can share one database file.
+- **Cost:** the stdio process reads bots from the setup page once at start, so a bot added on
+  the page later needs a restart there. Someone who can start the process on that machine gets
+  admin tools, but they could already read `.env`.
