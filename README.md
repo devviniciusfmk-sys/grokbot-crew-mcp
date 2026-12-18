@@ -125,6 +125,9 @@ server at startup with a message that names the field. All of it in
 
 ## Run it
 
+The server is also listed on [Glama](https://glama.ai/mcp/servers/devviniciusfmk-sys/grokbot-crew-mcp),
+where you can browse its tools before you install it.
+
 You need Node 22.13 or newer.
 
 ```bash
