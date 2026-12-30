@@ -55,7 +55,7 @@ const fakeGrok = createServer(async (req, res) => {
     arguments: {
       id: run.task_id,
       status: "done",
-      result: "Found 3 remote junior roles open to Brazil (demo data).",
+      result: "Found 3 remote AI engineer roles open to Brazil (demo data).",
     },
   });
   console.log(yellow('  [grok bot "vagas"] complete_task -> done'));
@@ -101,9 +101,9 @@ const { task } = json(
     name: "dispatch_task",
     arguments: {
       bot: "vagas",
-      title: "Find junior roles this week",
+      title: "Find AI engineer roles this week",
       instructions:
-        "Look for remote junior fullstack roles open to Brazil. Only official ATS pages.",
+        "Look for remote AI engineer roles open to Brazil. Only official ATS pages.",
       mission: "M-016-demo",
     },
   }),
