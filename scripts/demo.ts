@@ -102,8 +102,7 @@ const { task } = json(
     arguments: {
       bot: "vagas",
       title: "Find AI engineer roles this week",
-      instructions:
-        "Look for remote AI engineer roles open to Brazil. Only official ATS pages.",
+      instructions: "Look for remote AI engineer roles open to Brazil. Only official ATS pages.",
       mission: "M-016-demo",
     },
   }),
